@@ -69,7 +69,7 @@ def _setLinux(enabled: bool) -> None:
         desktopFile.write_text(
             "[Desktop Entry]\n"
             "Type=Application\n"
-            "Name=Ghost Downloader\n"
+            "Name=Super Video Downloader\n"
             "Comment=The only downloader you need\n"
             f'Exec="{EXECUTABLE_PATH}" --silence\n'
             "Icon=ghost-downloader\n"

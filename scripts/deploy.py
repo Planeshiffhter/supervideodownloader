@@ -11,7 +11,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from app.config.constants import VERSION, BUILD_VERSION, YEAR, AUTHOR, DESKTOP_ID
+from app.config.constants import APP_NAME, VERSION, BUILD_VERSION, YEAR, ORIGINAL_AUTHOR, DESKTOP_ID
 
 MACOS_DOCUMENT_TYPES = [
     {"name": "种子文件", "extensions": ["torrent"], "icon": "torrent"},
@@ -200,12 +200,12 @@ def buildArgs() -> list[str]:
             '--msvc=latest',
             '--windows-icon-from-ico=app/assets/logo.ico',
             '--include-data-dir=app/assets/file_icons=app/assets/file_icons',
-            '--company-name=XiaoYouChR',
-            '--product-name="Ghost Downloader"',
+            '--company-name=Planeshiffhter',
+            '--product-name="Super Video Downloader"',
             f'--file-version={BUILD_VERSION}',
             f'--product-version={BUILD_VERSION}',
-            '--file-description="Ghost Downloader"',
-            f'--copyright="Copyright(C) {YEAR} {AUTHOR}"',
+            '--file-description="Super Video Downloader"',
+            f'--copyright="Copyright(C) {YEAR} {ORIGINAL_AUTHOR}"',
             '--output-dir=dist',
             'Ghost-Downloader-3.py',
         ]
@@ -225,7 +225,7 @@ def buildArgs() -> list[str]:
             f"--macos-app-version={BUILD_VERSION}",
             "--macos-app-macos-min-version=13.0",
             "--macos-app-icon=app/assets/logo.icns",
-            f'--copyright="Copyright(C) {YEAR} {AUTHOR}"',
+            f'--copyright="Copyright(C) {YEAR} {ORIGINAL_AUTHOR}"',
             '--output-dir=dist',
             'Ghost-Downloader-3.py',
         ]
@@ -311,7 +311,9 @@ def patchInfoPlist() -> None:
         plist = plistlib.load(f)
     plist["CFBundleDocumentTypes"] = documentTypes
     plist["CFBundleIdentifier"] = DESKTOP_ID
-    plist["NSDownloadsFolderUsageDescription"] = "Ghost Downloader 需要访问下载文件夹以管理和删除下载的文件。"
+    plist["CFBundleName"] = APP_NAME
+    plist["CFBundleDisplayName"] = APP_NAME
+    plist["NSDownloadsFolderUsageDescription"] = "Super Video Downloader 需要访问下载文件夹以管理和删除下载的文件。"
     plist["CFBundleURLTypes"] = [{
         "CFBundleURLName": DESKTOP_ID,
         "CFBundleURLSchemes": ["ghostdownloader", "magnet", "ed2k", "ftp", "ftps", "thunder", "flashget", "qqdl"],

@@ -39,7 +39,7 @@ class Invocation:
 
 
 UNAVAILABLE = Reply(json.dumps({"error": {"code": "instanceUnavailable",
-                                          "message": "Ghost Downloader did not reply. Check GhostDownloader.log."}}), 1)
+                                          "message": "Super Video Downloader did not reply. Check GhostDownloader.log."}}), 1)
 
 
 def toTerminal(output: str) -> str:

@@ -114,10 +114,10 @@
     "message": "Butang media"
   },
   "downloadWithGhostDownloader": {
-    "message": "Muat turun dengan Ghost Downloader"
+    "message": "Muat turun dengan Super Video Downloader"
   },
   "saveAsWithGhostDownloader": {
-    "message": "Simpan Sebagai dengan Ghost Downloader"
+    "message": "Simpan Sebagai dengan Super Video Downloader"
   },
   "downloading": {
     "message": "Memuat turun"
@@ -288,10 +288,10 @@
     "message": "Gagal mengemas kini pengambilalihan muat turun"
   },
   "extensionDescription": {
-    "message": "Urus tugas Ghost Downloader dan hantar sumber pelayar ke Ghost Downloader."
+    "message": "Urus tugas Super Video Downloader dan hantar sumber pelayar ke Super Video Downloader."
   },
   "extensionName": {
-    "message": "Ghost Downloader untuk Pelayar"
+    "message": "Super Video Downloader untuk Pelayar"
   },
   "extensionVersionInfo": {
     "message": "Versi sambungan $1",
@@ -453,7 +453,7 @@
     "message": "Gabung"
   },
   "mergeTaskSentToDesktop": {
-    "message": "Tugas gabungan dalam talian dihantar ke Ghost Downloader"
+    "message": "Tugas gabungan dalam talian dihantar ke Super Video Downloader"
   },
   "minInterceptSize": {
     "message": "Saiz Pengambilalihan Minimum"
@@ -605,7 +605,7 @@
     "message": "Sumber diserahkan kepada pelayar untuk dimuat turun"
   },
   "resourceSentToDesktop": {
-    "message": "Sumber dihantar ke Ghost Downloader"
+    "message": "Sumber dihantar ke Super Video Downloader"
   },
   "restoringCapturedResources": {
     "message": "Memulihkan sumber yang ditangkap"
@@ -668,10 +668,10 @@
     }
   },
   "sendCurrentMediaToGhostDownloader": {
-    "message": "Hantar media semasa ke Ghost Downloader"
+    "message": "Hantar media semasa ke Super Video Downloader"
   },
   "sendToDesktop": {
-    "message": "Hantar ke Ghost Downloader"
+    "message": "Hantar ke Super Video Downloader"
   },
   "sending": {
     "message": "Sedang menghantar"
@@ -683,7 +683,7 @@
     "message": "Diserahkan kepada muat turun pelayar"
   },
   "sentToDesktop": {
-    "message": "Dihantar ke Ghost Downloader"
+    "message": "Dihantar ke Super Video Downloader"
   },
   "serverUrlSaved": {
     "message": "Alamat disimpan"

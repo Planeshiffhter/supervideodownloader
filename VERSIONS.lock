@@ -1,0 +1,7 @@
+[[vendor]]
+path = "vendor/PyQt-Fluent-Widgets"
+upstream = "https://github.com/XiaoYouChR/PyQt-Fluent-Widgets.git"
+pin = "v1.11.3.1"
+commit = "0d99e637d03817073b802d0a26be046f9f50ee23"
+license = "GPL-3.0-only"
+license_file = "vendor/PyQt-Fluent-Widgets/LICENSE"

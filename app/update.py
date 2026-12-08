@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import sys
 
+from app.config.constants import APP_REPOSITORY
 from app.platform.arch import MACHINE_ARCH
 from app.sources import Release, ReleaseAsset, Repo, fetchLatestRelease, probeDownloadUrl
 
-APP_REPO = Repo("XiaoYouChR/Ghost-Downloader-3", mirrors={"gitcode": "XiaoYouChR/Ghost-Downloader-3"})
+APP_REPO = Repo(APP_REPOSITORY)
 
 
 def parseVersion(s: str) -> tuple[int, ...]:

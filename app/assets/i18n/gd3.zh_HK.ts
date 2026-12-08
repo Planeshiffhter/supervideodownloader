@@ -35,8 +35,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="675"/>
-      <source>双击 .torrent 等文件时用 Ghost Downloader 打开</source>
-      <translation>連按兩下 .torrent 等檔案時用 Ghost Downloader 開啟</translation>
+      <source>双击 .torrent 等文件时用 Super Video Downloader 打开</source>
+      <translation>連按兩下 .torrent 等檔案時用 Super Video Downloader 開啟</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="679"/>
@@ -45,8 +45,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="680"/>
-      <source>点击 Magnet/eD2k/FTP 链接时唤起 Ghost Downloader</source>
-      <translation>點擊 Magnet/eD2k/FTP 連結時喚起 Ghost Downloader</translation>
+      <source>点击 Magnet/eD2k/FTP 链接时唤起 Super Video Downloader</source>
+      <translation>點擊 Magnet/eD2k/FTP 連結時喚起 Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="684"/>
@@ -65,8 +65,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="694"/>
-      <source>让支持 Aria2 的工具和网站把下载任务发给 Ghost Downloader</source>
-      <translation>畀支援 Aria2 嘅工具同網站將下載任務傳送畀 Ghost Downloader</translation>
+      <source>让支持 Aria2 的工具和网站把下载任务发给 Super Video Downloader</source>
+      <translation>畀支援 Aria2 嘅工具同網站將下載任務傳送畀 Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="658"/>
@@ -152,8 +152,8 @@
     </message>
     <message>
       <location filename="../../view/components/setting_cards.py" line="386"/>
-      <source>选择交给 Ghost Downloader 打开的本地文件类型与链接协议</source>
-      <translation>揀交畀 Ghost Downloader 開啟嘅本機檔案類型同連結協定</translation>
+      <source>选择交给 Super Video Downloader 打开的本地文件类型与链接协议</source>
+      <translation>揀交畀 Super Video Downloader 開啟嘅本機檔案類型同連結協定</translation>
     </message>
     <message>
       <location filename="../../view/components/setting_cards.py" line="406"/>
@@ -1007,8 +1007,8 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="413"/>
-      <source>让浏览器中的下载自动接管到 Ghost Downloader</source>
-      <translation>畀瀏覽器入面嘅下載自動接管到 Ghost Downloader</translation>
+      <source>让浏览器中的下载自动接管到 Super Video Downloader</source>
+      <translation>畀瀏覽器入面嘅下載自動接管到 Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="425"/>
@@ -1388,9 +1388,9 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="758"/>
-      <source>Ghost Downloader 已准备好为你工作。
+      <source>Super Video Downloader 已准备好为你工作。
 你可以随时在设置中调整所有选项。</source>
-      <translation>Ghost Downloader 已經準備好為你工作。
+      <translation>Super Video Downloader 已經準備好為你工作。
 你可以隨時喺設定度調整所有選項。</translation>
     </message>
     <message>
@@ -2885,14 +2885,14 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/windows/main_window.py" line="305"/>
-      <source>浏览器扩展正在请求连接到 Ghost Downloader。
+      <source>浏览器扩展正在请求连接到 Super Video Downloader。
 
 来源: {0}
 客户端: {1}
 扩展版本: {2}
 
 仅在你刚刚点击扩展里的&quot;自动配对&quot;时允许。</source>
-      <translation>瀏覽器擴充功能正嘗試連接到 Ghost Downloader。
+      <translation>瀏覽器擴充功能正嘗試連接到 Super Video Downloader。
 
 來源: {0}
 用戶端: {1}
@@ -4468,8 +4468,8 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="369"/>
-      <source>通过提供反馈来帮助我们改进 Ghost Downloader，也可查看日志排查问题</source>
-      <translation>透過提供意見幫我哋改進 Ghost Downloader，亦可以查看日誌排查問題</translation>
+      <source>通过提供反馈来帮助我们改进 Super Video Downloader，也可查看日志排查问题</source>
+      <translation>透過提供意見幫我哋改進 Super Video Downloader，亦可以查看日誌排查問題</translation>
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="375"/>
@@ -4647,8 +4647,8 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="300"/>
-      <source>在系统启动时静默运行 Ghost Downloader</source>
-      <translation>喺系統啟動時靜默運行 Ghost Downloader</translation>
+      <source>在系统启动时静默运行 Super Video Downloader</source>
+      <translation>喺系統啟動時靜默運行 Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="390"/>
@@ -5486,8 +5486,8 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../../features/m3u8_pack/i18n.py" line="14"/>
-      <source>macOS 阻止了访问下载目录，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Ghost Downloader</source>
-      <translation>macOS 阻止咗存取下載目錄，請喺 系統設定 &gt; 私隱與安全性 &gt; 完整磁碟存取權限 中新增 Ghost Downloader</translation>
+      <source>macOS 阻止了访问下载目录，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Super Video Downloader</source>
+      <translation>macOS 阻止咗存取下載目錄，請喺 系統設定 &gt; 私隱與安全性 &gt; 完整磁碟存取權限 中新增 Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../../features/m3u8_pack/i18n.py" line="15"/>
@@ -5781,8 +5781,8 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/pages/task_page.py" line="904"/>
-      <source>macOS 阻止了文件删除，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Ghost Downloader</source>
-      <translation>macOS 阻止咗檔案刪除，請喺 系統設定 &gt; 私隱與安全性 &gt; 完整磁碟存取權限 中新增 Ghost Downloader</translation>
+      <source>macOS 阻止了文件删除，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Super Video Downloader</source>
+      <translation>macOS 阻止咗檔案刪除，請喺 系統設定 &gt; 私隱與安全性 &gt; 完整磁碟存取權限 中新增 Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/pages/task_page.py" line="909"/>
@@ -6184,8 +6184,8 @@ http://example.com/{mp4,mkv}/video</translation>
     <name>WelcomePage</name>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="280"/>
-      <source>欢迎使用 Ghost Downloader</source>
-      <translation>歡迎使用 Ghost Downloader</translation>
+      <source>欢迎使用 Super Video Downloader</source>
+      <translation>歡迎使用 Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="284"/>

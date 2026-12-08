@@ -2,33 +2,18 @@
   简体中文 | <a href="README.md">English</a>
 </h4>
 
-> [!NOTE]
-> <p align="center"><a href="https://www.swiftproxy.net/?ref=GhostDownloader"><img width="550" alt="Swiftproxy AD" src=".github/assets/ad/Swiftproxy_zh.webp" /></a></p>
->
-> [Swiftproxy](https://www.swiftproxy.net/?ref=GhostDownloader) – 全球优质住宅代理网络
-Swiftproxy 提供覆盖全球 220 多个地区的 9000 万+真实住宅 IP，支持动态和静态住宅代理，帮助用户访问不同地区的网络内容，满足跨地区下载、网络测试和自动化浏览等需求。支持 HTTP(S)、SOCKS5 协议及灵活的地理位置定位，并提供免费测试。使用优惠码 `PROXY90` 可享 9 折优惠。
-
 <!-- PROJECT LOGO -->
 <div align="center">
 
-![Banner](.github/assets/banner.webp)
+# Super Video Downloader
 
-<a href="https://trendshift.io/repositories/13847?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-13847" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/13847/daily?language=Python" alt="XiaoYouChR%2FGhost-Downloader-3 | Trendshift" width="250" height="55"/></a>
-<a href="https://trendshift.io/repositories/13847?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-13847" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/13847" alt="XiaoYouChR%2FGhost-Downloader-3 | Trendshift" width="250" height="55"/></a>
-
-## 下载器的集大成者
-
-[![AtomGit Stars][atomgit-stars-shield]][atomgit-stars-url]
-[![AtomGit Downloads][atomgit-downloads-shield]][atomgit-downloads-url]
 [![Forks][forks-shield]][forks-url]
 [![Stargazers][stars-shield]][stars-url]
 [![Issues][issues-shield]][issues-url]
 [![Release][release-shield]][release-url]
 [![Downloads][downloads-shield]][release-url]
-[![QQGroup](https://img.shields.io/badge/QQ_Group-756042420-blue.svg?color=blue&style=for-the-badge)](https://qm.qq.com/q/gPk6FR1Hby)
-[![Discord](https://img.shields.io/discord/1527965717973176391?style=for-the-badge&logo=discord&logoColor=white&label=Discord&color=%235865F2)](https://discord.gg/fKfhkPumEM)
 
-##### [使用文档](https://gd.xychr.com/zh/docs/) · [观看视频](https://www.bilibili.com/video/BV14WHT6xEXg) · [Bug 报告](https://github.com/XiaoYouChR/Ghost-Downloader-3/issues/new?template=bug_report.yml) · [功能需求](https://github.com/XiaoYouChR/Ghost-Downloader-3/issues/new?template=feature_request.yml)
+[发布版本](https://github.com/Planeshiffhter/supervideodownloader/releases) · [报告问题](https://github.com/Planeshiffhter/supervideodownloader/issues/new?template=bug_report.yml) · [功能需求](https://github.com/Planeshiffhter/supervideodownloader/issues/new?template=feature_request.yml)
 
 </div>
 
@@ -84,11 +69,7 @@ https://github.com/user-attachments/assets/c1e21cdd-4454-4df3-b55a-6bc010709c74
 <!-- COMMAND LINE -->
 ## 翻译
 
-Ghost Downloader 的翻译统一在 [Crowdin](https://gdi18n.xychr.com) 上进行，请勿提交修改翻译文件的 PR。
-
-- 如果 Crowdin 上还没有你的语言，请在 [Discussions](https://github.com/XiaoYouChR/Ghost-Downloader-3/discussions/categories/翻译-translations) 中申请。
-- 原文为简体中文。英文译文经 [@i0ntempest](https://github.com/i0ntempest) 人工校对，可在 Crowdin 编辑器的 **Other Languages** 面板中参考。
-- 新语言的桌面端翻译完成 60% 后即会加入应用，尚未翻译的内容以英文显示。
+请在 [Discussions](https://github.com/Planeshiffhter/supervideodownloader/discussions) 反馈翻译问题或申请新增语言。
 
 ## 命令行
 
@@ -114,21 +95,25 @@ ghd add "https://example.com/a.torrent" --select 0,3 -o ./downloads
 ghd wait tsk_0123
 ```
 
+## 从源码运行
+
+```sh
+git clone https://github.com/Planeshiffhter/supervideodownloader.git
+cd supervideodownloader
+uv python install 3.13
+uv sync --locked
+uv run --no-sync Ghost-Downloader-3.py
+```
+
+请参阅[浏览器扩展构建步骤](README.md#browser-extension)和[依赖审计](DEPENDENCY_AUDIT.md)。
+
 <!-- ROADMAP -->
 ## 计划
 
 - [ ] 面向外部开发者公开插件 API（功能包体系已运作，API 稳定中）
 - [ ] 更强大的任务编辑功能（一个任务绑定多个 Sessions 等）
 
-到 [Open issues](https://github.com/XiaoYouChR/Ghost-Downloader-3/issues) 页面查看所有被请求的功能 (以及已知的问题) 。
-
-<!-- SPONSOR -->
-## 赞助商
-
-| 标志 | 描述 |
-|------|---|
-| <a href="https://signpath.org/"><img src="https://signpath.org/assets/favicon-50x50.png" width="50" height="50" alt="SignPath" /></a> | 由 [SignPath.io](https://about.signpath.io/) 提供免费代码签名，由 [SignPath Foundation](https://signpath.org/) 提供证书 |
-| <a href="https://i0ntempest.com/"><img src="https://pbs.twimg.com/profile_images/1970235828552265728/tCvxOrZY_400x400.jpg" width="50" height="50" alt="i0ntempest" /></a> | 由 [i0ntempest.com](https://i0ntempest.com/) 提供免费代码签名 |
+到 [Open issues](https://github.com/Planeshiffhter/supervideodownloader/issues) 页面查看所有被请求的功能 (以及已知的问题) 。
 
 <!-- CONTRIBUTING -->
 ## 贡献
@@ -145,7 +130,7 @@ ghd wait tsk_0123
 
 感谢所有为该项目做出贡献的人！
 
-[![Contributors](http://contrib.nn.ci/api?repo=XiaoYouChR/Ghost-Downloader-3)](https://github.com/XiaoYouChR/Ghost-Downloader-3/graphs/contributors)
+[![Contributors](http://contrib.nn.ci/api?repo=Planeshiffhter/supervideodownloader)](https://github.com/Planeshiffhter/supervideodownloader/graphs/contributors)
 
 ## 翻译贡献者
 
@@ -249,14 +234,6 @@ ghd wait tsk_0123
 
 Copyright © 2023-2026 XiaoYouChR.
 
-<!-- CONTACT -->
-## 联系
-
-> [!IMPORTANT]
-> 欢迎加入 Ghost Downloader 用户交流群 [756042420](https://qm.qq.com/q/gPk6FR1Hby)
-
-* [E-mail](mailto:XiaoYouChR@qq.com) - XiaoYouChR@qq.com
-
 <!-- ACKNOWLEDGMENTS -->
 ## 引用
 
@@ -264,12 +241,12 @@ Copyright © 2023-2026 XiaoYouChR.
 * [cat-catch](https://github.com/xifangczy/cat-catch) 猫抓 浏览器资源嗅探扩展
 * [desktop-notifier](https://github.com/samschott/desktop-notifier) Python library for cross-platform desktop notifications
 * [FFmpeg](https://ffmpeg.org/) A complete, cross-platform solution to record, convert and stream audio and video
-* [Kelpie](https://github.com/XiaoYouChR/Kelpie) Ghost Downloader 的 eD2k 下载引擎
+* [Kelpie](https://github.com/XiaoYouChR/Kelpie) Super Video Downloader 的 eD2k 下载引擎
 * [libtorrent](https://github.com/arvidn/libtorrent) An efficient feature complete C++ bittorrent implementation
 * [loguru](https://github.com/Delgan/loguru) A library which aims to bring enjoyable logging in Python
 * [m3u8](https://github.com/globocom/m3u8) Python m3u8 parser
 * [mpegdash](https://github.com/sangoma/mpegdash) MPEG-DASH MPD parser
-* [N_m3u8DL-RE](https://github.com/nilaoda/N_m3u8DL-RE) Cross-platform DASH/HLS/MSS download tool powering Ghost Downloader's M3U8 support
+* [N_m3u8DL-RE](https://github.com/nilaoda/N_m3u8DL-RE) Cross-platform DASH/HLS/MSS download tool powering Super Video Downloader's M3U8 support
 * [Nuitka](https://github.com/Nuitka/Nuitka) The Python compiler
 * [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) 强大、可扩展、美观优雅的 Fluent Design 风格组件库
 * [PySide6](https://github.com/PySide/pyside-setup) The official Python module
@@ -284,28 +261,14 @@ Copyright © 2023-2026 XiaoYouChR.
 * [@zhiyiYo](https://github.com/zhiyiYo/) 是大佬！为该项目的开发提供了很多帮助！
 * [@空糖_SuGar](https://github.com/SuGar0218/) 设计了项目的 Banner！（现版本为基于原设计的 3D 重制）
 
-## Star History
-
-<a href="https://www.star-history.com/?repos=XiaoYouChR%2FGhost-Downloader-3&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=XiaoYouChR/Ghost-Downloader-3&type=date&theme=dark&legend=top-left&sealed_token=LFoHRo2s05TZoUPnYwYLjvXVdryi_dHus9oWAnLyuW3tytG-ZJ3cYCralCBqELLNt2yNjh53BVMVdHK2tiwQo9xJZIEIFC46B1sQc8ltFG3qOPVdV1Q2mTLijg4hnxQVSKGKGEgHEV8nrIHdcup8Y2wegyyuFkhoJfA2k9ZDaYorFXAOt-t57jGPBSTk" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=XiaoYouChR/Ghost-Downloader-3&type=date&legend=top-left&sealed_token=LFoHRo2s05TZoUPnYwYLjvXVdryi_dHus9oWAnLyuW3tytG-ZJ3cYCralCBqELLNt2yNjh53BVMVdHK2tiwQo9xJZIEIFC46B1sQc8ltFG3qOPVdV1Q2mTLijg4hnxQVSKGKGEgHEV8nrIHdcup8Y2wegyyuFkhoJfA2k9ZDaYorFXAOt-t57jGPBSTk" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=XiaoYouChR/Ghost-Downloader-3&type=date&legend=top-left&sealed_token=LFoHRo2s05TZoUPnYwYLjvXVdryi_dHus9oWAnLyuW3tytG-ZJ3cYCralCBqELLNt2yNjh53BVMVdHK2tiwQo9xJZIEIFC46B1sQc8ltFG3qOPVdV1Q2mTLijg4hnxQVSKGKGEgHEV8nrIHdcup8Y2wegyyuFkhoJfA2k9ZDaYorFXAOt-t57jGPBSTk" />
- </picture>
-</a>
-
 <!-- MARKDOWN LINKS & IMAGES -->
 <!-- https://www.markdownguide.org/basic-syntax/#reference-style-links -->
-[forks-shield]: https://img.shields.io/github/forks/XiaoYouChR/Ghost-Downloader-3.svg?style=for-the-badge
-[forks-url]: https://github.com/XiaoYouChR/Ghost-Downloader-3/network/members
-[stars-shield]: https://img.shields.io/github/stars/XiaoYouChR/Ghost-Downloader-3.svg?style=for-the-badge
-[stars-url]: https://github.com/XiaoYouChR/Ghost-Downloader-3/stargazers
-[atomgit-stars-shield]: https://img.shields.io/badge/dynamic/xml?style=for-the-badge&label=AtomGit%20Stars&color=red&url=https%3A%2F%2Fgitcode.com%2FXiaoYouChR%2FGhost-Downloader-3%2Fstar%2Fbadge.svg&query=string%28%2F%2F*%5Blocal-name%28%29%3D%22span%22%20and%20contains%28%40class%2C%22star-num%22%29%5D%29
-[atomgit-stars-url]: https://gitcode.com/XiaoYouChR/Ghost-Downloader-3
-[atomgit-downloads-shield]: https://img.shields.io/badge/dynamic/xml?style=for-the-badge&label=AtomGit%20Downloads&color=red&url=https%3A%2F%2Fgitcode.com%2FXiaoYouChR%2FGhost-Downloader-3%2Fdownload%2Fbadge.svg&query=string%28%2F%2F*%5Blocal-name%28%29%3D%22span%22%20and%20contains%28%40class%2C%22download-num%22%29%5D%29
-[atomgit-downloads-url]: https://gitcode.com/XiaoYouChR/Ghost-Downloader-3/releases
-[issues-shield]: https://img.shields.io/github/issues/XiaoYouChR/Ghost-Downloader-3.svg?style=for-the-badge
-[issues-url]: https://github.com/XiaoYouChR/Ghost-Downloader-3/issues
-[release-shield]: https://img.shields.io/github/v/release/XiaoYouChR/Ghost-Downloader-3?style=for-the-badge
-[release-url]: https://github.com/XiaoYouChR/Ghost-Downloader-3/releases/latest
-[downloads-shield]: https://img.shields.io/github/downloads/XiaoYouChR/Ghost-Downloader-3/total?style=for-the-badge
+[forks-shield]: https://img.shields.io/github/forks/Planeshiffhter/supervideodownloader.svg?style=for-the-badge
+[forks-url]: https://github.com/Planeshiffhter/supervideodownloader/network/members
+[stars-shield]: https://img.shields.io/github/stars/Planeshiffhter/supervideodownloader.svg?style=for-the-badge
+[stars-url]: https://github.com/Planeshiffhter/supervideodownloader/stargazers
+[issues-shield]: https://img.shields.io/github/issues/Planeshiffhter/supervideodownloader.svg?style=for-the-badge
+[issues-url]: https://github.com/Planeshiffhter/supervideodownloader/issues
+[release-shield]: https://img.shields.io/github/v/release/Planeshiffhter/supervideodownloader?style=for-the-badge
+[release-url]: https://github.com/Planeshiffhter/supervideodownloader/releases/latest
+[downloads-shield]: https://img.shields.io/github/downloads/Planeshiffhter/supervideodownloader/total?style=for-the-badge

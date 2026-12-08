@@ -63,7 +63,7 @@ body:
 - type: input
   id: gd-version
   attributes:
-    label: Ghost Downloader version
+    label: Super Video Downloader version
     placeholder: "e.g. v4.2.6"
   validations:
     required: true

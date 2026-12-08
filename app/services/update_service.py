@@ -158,7 +158,7 @@ class UpdateService:
         appInfo = self._infos.get("app")
         if appInfo is not None and appInfo.state in (UpdateState.CHECKING, UpdateState.DOWNLOADING):
             return
-        self._emit("app", UpdateState.CHECKING, label=f"Ghost Downloader {VERSION}", error=None)
+        self._emit("app", UpdateState.CHECKING, label=f"Super Video Downloader {VERSION}", error=None)
 
         data = await self._fetchVersions()
         if data is None:
@@ -178,12 +178,12 @@ class UpdateService:
             if apkPath and apkPath.is_file():
                 if await toChecksum(apkPath, "sha256", lambda _: None) == parseChecksum(full["sha256"]):
                     self._emit("app", UpdateState.READY,
-                               label=f"Ghost Downloader {latestVersion}",
+                               label=f"Super Video Downloader {latestVersion}",
                                latestVersion=latestVersion, progress=100)
                     return
                 apkPath.unlink(missing_ok=True)
             self._emit("app", UpdateState.AVAILABLE,
-                       label=f"Ghost Downloader {latestVersion}",
+                       label=f"Super Video Downloader {latestVersion}",
                        latestVersion=latestVersion)
         else:
             if IS_ANDROID:
@@ -217,8 +217,7 @@ class UpdateService:
 
     async def _fetchVersions(self) -> dict | None:
         try:
-            data, _ = await fetchJson(APP_REPO, "main", "versions.json")
-            return data
+            return await fetchJson(APP_REPO, "main", "versions.json")
         except (TaskError, RuntimeError):
             return None
 

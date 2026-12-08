@@ -114,10 +114,10 @@
     "message": "Media button"
   },
   "downloadWithGhostDownloader": {
-    "message": "Download with Ghost Downloader"
+    "message": "Download with Super Video Downloader"
   },
   "saveAsWithGhostDownloader": {
-    "message": "Save As with Ghost Downloader"
+    "message": "Save As with Super Video Downloader"
   },
   "downloading": {
     "message": "Downloading"
@@ -288,10 +288,10 @@
     "message": "Failed to update take-over downloads"
   },
   "extensionDescription": {
-    "message": "Manage Ghost Downloader tasks and send browser resources to Ghost Downloader."
+    "message": "Manage Super Video Downloader tasks and send browser resources to Super Video Downloader."
   },
   "extensionName": {
-    "message": "Ghost Downloader for Browser"
+    "message": "Super Video Downloader for Browser"
   },
   "extensionVersionInfo": {
     "message": "Extension version $1",
@@ -453,7 +453,7 @@
     "message": "Merge"
   },
   "mergeTaskSentToDesktop": {
-    "message": "Online merge task sent to Ghost Downloader"
+    "message": "Online merge task sent to Super Video Downloader"
   },
   "minInterceptSize": {
     "message": "Minimum Intercept Size"
@@ -605,7 +605,7 @@
     "message": "Resource sent to browser for downloading"
   },
   "resourceSentToDesktop": {
-    "message": "Resource sent to Ghost Downloader"
+    "message": "Resource sent to Super Video Downloader"
   },
   "restoringCapturedResources": {
     "message": "Restoring captured resources"
@@ -668,10 +668,10 @@
     }
   },
   "sendCurrentMediaToGhostDownloader": {
-    "message": "Send current media to Ghost Downloader"
+    "message": "Send current media to Super Video Downloader"
   },
   "sendToDesktop": {
-    "message": "Send to Ghost Downloader"
+    "message": "Send to Super Video Downloader"
   },
   "sending": {
     "message": "Sending"
@@ -683,7 +683,7 @@
     "message": "Sent to browser download"
   },
   "sentToDesktop": {
-    "message": "Sent to Ghost Downloader"
+    "message": "Sent to Super Video Downloader"
   },
   "serverUrlSaved": {
     "message": "Address saved"

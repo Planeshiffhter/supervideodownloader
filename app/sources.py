@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from asyncio.staggered import staggered_race
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
@@ -17,41 +17,11 @@ from app.models.task import TaskError
 @dataclass(frozen=True)
 class Repo:
     name: str
-    mirrors: dict[str, str] = field(default_factory=dict)
-
-    def nameOn(self, source: str) -> str | None:
-        if source == "github":
-            return self.name
-        return self.mirrors.get(source)
-
-    def buildSources(self) -> list[str]:
-        return [s for s in SOURCE_ORDER if self.nameOn(s) is not None]
 
 
-@dataclass(frozen=True)
-class SourceEndpoints:
-    api: str
-    download: str
-    raw: str
-    rawInfix: str
-
-
-SOURCES = {
-    "gitcode": SourceEndpoints(
-        api="https://api.gitcode.com/api/v5/repos",
-        download="https://gitcode.com",
-        raw="https://cnb.cool",
-        rawInfix="/-/git/raw/",
-    ),
-    "github": SourceEndpoints(
-        api="https://api.github.com/repos",
-        download="https://github.com",
-        raw="https://raw.githubusercontent.com",
-        rawInfix="/",
-    ),
-}
-
-SOURCE_ORDER = ("github", "gitcode")
+GITHUB_API = "https://api.github.com/repos"
+GITHUB_RAW = "https://raw.githubusercontent.com"
+GITHUB_DOWNLOAD = "https://github.com"
 STAGGER_DELAY = 0.05
 
 
@@ -102,117 +72,52 @@ class Release:
 
 
 async def fetchLatestRelease(repo: Repo) -> Release:
-    from app.update import parseVersion
-
-    async def attempt(source):
-        endpoints = SOURCES[source]
-        url = f"{endpoints.api}/{repo.nameOn(source)}/releases/latest"
-        headers = {"accept": "application/vnd.github+json"} if source == "github" else {}
-        client = buildClient(headers=headers, timeout=15, shouldVerifySsl=True)
-        try:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            data = await resp.json()
-            return Release.fromResponse(data)
-        except Exception as e:
-            logger.debug("从 {} 获取 {} release 失败: {}", source, repo.name, repr(e))
-            raise
-        finally:
-            client.close()
-
-    sources = repo.buildSources()
-    results = await asyncio.gather(
-        *[attempt(s) for s in sources], return_exceptions=True)
-    chosen: Release | None = None
-    for result in results:
-        if isinstance(result, BaseException):
-            continue
-        if chosen is None:
-            chosen = result
-            continue
-        if parseVersion(result.version) > parseVersion(chosen.version):
-            chosen = result
-    if chosen is None:
-        raise TaskError("无法获取 {name} 的最新 release", name=repo.name)
-    return chosen
+    url = f"{GITHUB_API}/{repo.name}/releases/latest"
+    client = buildClient(headers={"accept": "application/vnd.github+json"}, timeout=15, shouldVerifySsl=True)
+    try:
+        resp = await client.get(url)
+        resp.raise_for_status()
+        return Release.fromResponse(await resp.json())
+    except Exception as e:
+        logger.debug("获取 {} release 失败: {}", repo.name, repr(e))
+        raise TaskError("无法获取 {name} 的最新 release", name=repo.name) from e
+    finally:
+        client.close()
 
 
-
-async def fetchJson(repo: Repo, branch: str, path: str) -> tuple[dict, str]:
-    async def attempt(source):
-        endpoints = SOURCES[source]
-        url = f"{endpoints.raw}/{repo.nameOn(source)}{endpoints.rawInfix}{branch}/{path}"
-        client = buildClient(timeout=15, shouldVerifySsl=True)
-        try:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            result = await resp.json()
-            return result, source
-        except Exception as e:
-            logger.debug("从 {} 获取 {}/{} 失败: {}", source, repo.name, path, repr(e))
-            raise
-        finally:
-            client.close()
-
-    result, index, _ = await staggered_race(
-        [lambda s=s: attempt(s) for s in repo.buildSources()], STAGGER_DELAY)
-    if index is not None:
-        return result
-    raise TaskError("无法获取 {name}/{branch}/{path}", name=repo.name, branch=branch, path=path)
+async def fetchJson(repo: Repo, branch: str, path: str) -> dict:
+    client = buildClient(timeout=15, shouldVerifySsl=True)
+    try:
+        resp = await client.get(buildRawUrl(repo, branch, path))
+        resp.raise_for_status()
+        return await resp.json()
+    except Exception as e:
+        raise TaskError("无法获取 {name}/{branch}/{path}", name=repo.name, branch=branch, path=path) from e
+    finally:
+        client.close()
 
 
 async def fetchRawFile(
     repo: Repo, branch: str, path: str, outputPath: Path,
     onProgress: Callable[[float], None] | None = None,
-) -> str:
-    async def probe(source):
-        endpoints = SOURCES[source]
-        url = f"{endpoints.raw}/{repo.nameOn(source)}{endpoints.rawInfix}{branch}/{path}"
-        client = buildClient(headers={"Range": "bytes=0-0"}, timeout=10, shouldVerifySsl=True)
-        try:
-            resp = await client.get(url)
-            try:
-                resp.raise_for_status()
-                return url, source
-            finally:
-                resp.close()
-        except Exception as e:
-            logger.debug("从 {} 下载 {}/{} 失败: {}", source, repo.name, path, repr(e))
-            raise
-        finally:
-            client.close()
-
-    result, index, _ = await staggered_race(
-        [lambda s=s: probe(s) for s in repo.buildSources()], STAGGER_DELAY)
-    if index is None:
-        raise TaskError("无法下载 {name}/{branch}/{path}", name=repo.name, branch=branch, path=path)
-    url, source = result
-    await fetchFile(url, outputPath, onProgress=onProgress)
-    return source
+) -> None:
+    await fetchFile(buildRawUrl(repo, branch, path), outputPath, onProgress=onProgress)
 
 
 async def probeDownloadUrl(repo: Repo, tag: str, asset: str) -> str:
-    async def probe(source):
-        url = buildDownloadUrl(repo, tag, asset, source=source)
-        client = buildClient(headers={"Range": "bytes=0-0"}, timeout=10, shouldVerifySsl=True)
+    url = buildDownloadUrl(repo, tag, asset)
+    client = buildClient(headers={"Range": "bytes=0-0"}, timeout=10, shouldVerifySsl=True)
+    try:
+        resp = await client.get(url)
         try:
-            resp = await client.get(url)
-            try:
-                resp.raise_for_status()
-                return url
-            finally:
-                resp.close()
-        except Exception as e:
-            logger.debug("从 {} 下载 {}/{} 失败: {}", source, repo.name, asset, repr(e))
-            raise
+            resp.raise_for_status()
         finally:
-            client.close()
-
-    result, index, _ = await staggered_race(
-        [lambda s=s: probe(s) for s in repo.buildSources()], STAGGER_DELAY)
-    if index is None:
-        raise TaskError("无法下载 {name}/{tag}/{asset}", name=repo.name, tag=tag, asset=asset)
-    return result
+            resp.close()
+    except Exception as e:
+        raise TaskError("无法下载 {name}/{tag}/{asset}", name=repo.name, tag=tag, asset=asset) from e
+    finally:
+        client.close()
+    return url
 
 
 async def fetchReleaseAsset(
@@ -225,16 +130,16 @@ async def fetchReleaseAsset(
 
 
 PYPI_MIRRORS = {
-    "gitcode": "https://mirrors.bfsu.edu.cn/pypi/web/json",
-    "github": "https://pypi.org/pypi",
+    "pypi": "https://pypi.org/pypi",
+    "bfsu": "https://mirrors.bfsu.edu.cn/pypi/web/json",
 }
 PYPI_FILES = "https://files.pythonhosted.org/packages/"
 PYPI_FILES_MIRROR = "https://mirrors.bfsu.edu.cn/pypi/web/packages/"
 
 
 def buildPypiUrl(package: str, *, source: str) -> str:
-    base = PYPI_MIRRORS.get(source, PYPI_MIRRORS["github"])
-    if source == "gitcode":
+    base = PYPI_MIRRORS[source]
+    if source == "bfsu":
         return f"{base}/{package}"
     return f"{base}/{package}/json"
 
@@ -253,7 +158,7 @@ async def fetchPypiReleases(package: str) -> dict[str, list[dict]]:
         finally:
             client.close()
 
-    results = await asyncio.gather(*[attempt(s) for s in SOURCE_ORDER], return_exceptions=True)
+    results = await asyncio.gather(*[attempt(s) for s in PYPI_MIRRORS], return_exceptions=True)
     succeeded = [r for r in results if not isinstance(r, BaseException)]
     if not succeeded:
         raise TaskError("无法获取 PyPI 包信息: {package}", package=package)
@@ -286,11 +191,9 @@ async def fetchPypiFile(url: str, outputPath: Path, onProgress: Callable[[float]
     await fetchFile(result, outputPath, onProgress=onProgress)
 
 
-def buildDownloadUrl(repo: Repo, tag: str, asset: str, *, source: str) -> str:
-    endpoints = SOURCES[source]
-    return f"{endpoints.download}/{repo.nameOn(source)}/releases/download/{tag}/{asset}"
+def buildDownloadUrl(repo: Repo, tag: str, asset: str) -> str:
+    return f"{GITHUB_DOWNLOAD}/{repo.name}/releases/download/{tag}/{asset}"
 
 
-def buildRawUrl(repo: Repo, branch: str, path: str, *, source: str) -> str:
-    endpoints = SOURCES[source]
-    return f"{endpoints.raw}/{repo.nameOn(source)}{endpoints.rawInfix}{branch}/{path}"
+def buildRawUrl(repo: Repo, branch: str, path: str) -> str:
+    return f"{GITHUB_RAW}/{repo.name}/{branch}/{path}"

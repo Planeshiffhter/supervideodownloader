@@ -114,10 +114,10 @@
     "message": "Botón de medio"
   },
   "downloadWithGhostDownloader": {
-    "message": "Descargar con Ghost Downloader"
+    "message": "Descargar con Super Video Downloader"
   },
   "saveAsWithGhostDownloader": {
-    "message": "Guardar como con Ghost Downloader"
+    "message": "Guardar como con Super Video Downloader"
   },
   "downloading": {
     "message": "Descargando"
@@ -288,10 +288,10 @@
     "message": "Fallo al actualizar la interceptación de descargas"
   },
   "extensionDescription": {
-    "message": "Gestiona las tareas de Ghost Downloader y envía recursos del navegador a Ghost Downloader."
+    "message": "Gestiona las tareas de Super Video Downloader y envía recursos del navegador a Super Video Downloader."
   },
   "extensionName": {
-    "message": "Ghost Downloader para navegador"
+    "message": "Super Video Downloader para navegador"
   },
   "extensionVersionInfo": {
     "message": "Versión de la extensión $1",
@@ -453,7 +453,7 @@
     "message": "Combinar"
   },
   "mergeTaskSentToDesktop": {
-    "message": "La tarea de combinación en línea se ha enviado a Ghost Downloader"
+    "message": "La tarea de combinación en línea se ha enviado a Super Video Downloader"
   },
   "minInterceptSize": {
     "message": "Tamaño mínimo de interceptación"
@@ -605,7 +605,7 @@
     "message": "Recurso entregado al navegador para descargar"
   },
   "resourceSentToDesktop": {
-    "message": "Recurso enviado a Ghost Downloader"
+    "message": "Recurso enviado a Super Video Downloader"
   },
   "restoringCapturedResources": {
     "message": "Restaurando recursos capturados"
@@ -668,10 +668,10 @@
     }
   },
   "sendCurrentMediaToGhostDownloader": {
-    "message": "Enviar medio actual a Ghost Downloader"
+    "message": "Enviar medio actual a Super Video Downloader"
   },
   "sendToDesktop": {
-    "message": "Enviar a Ghost Downloader"
+    "message": "Enviar a Super Video Downloader"
   },
   "sending": {
     "message": "Enviando"
@@ -683,7 +683,7 @@
     "message": "Entregado al navegador para descargar"
   },
   "sentToDesktop": {
-    "message": "Enviado a Ghost Downloader"
+    "message": "Enviado a Super Video Downloader"
   },
   "serverUrlSaved": {
     "message": "Dirección guardada"

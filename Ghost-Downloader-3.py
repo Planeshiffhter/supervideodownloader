@@ -60,7 +60,7 @@ def setupEnvironment() -> None:
         font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
         QApplication.setFont(font)
 
-    logger.info("Ghost Downloader v{} launched", VERSION)
+    logger.info("Super Video Downloader v{} launched", VERSION)
 
 
 def startApp(application: Application, primaryInstance: PrimaryInstance, isSilent: bool = False) -> None:

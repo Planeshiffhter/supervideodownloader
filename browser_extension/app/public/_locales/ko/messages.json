@@ -114,10 +114,10 @@
     "message": "미디어 버튼"
   },
   "downloadWithGhostDownloader": {
-    "message": "Ghost Downloader로 다운로드"
+    "message": "Super Video Downloader로 다운로드"
   },
   "saveAsWithGhostDownloader": {
-    "message": "Ghost Downloader로 다른 이름 저장"
+    "message": "Super Video Downloader로 다른 이름 저장"
   },
   "downloading": {
     "message": "다운로드 중"
@@ -288,10 +288,10 @@
     "message": "다운로드 가로채기를 새로 고치지 못했어요"
   },
   "extensionDescription": {
-    "message": "Ghost Downloader 작업을 관리하고 브라우저 리소스를 Ghost Downloader로 보내요."
+    "message": "Super Video Downloader 작업을 관리하고 브라우저 리소스를 Super Video Downloader로 보내요."
   },
   "extensionName": {
-    "message": "Ghost Downloader for Browser"
+    "message": "Super Video Downloader for Browser"
   },
   "extensionVersionInfo": {
     "message": "확장 프로그램 버전 $1",
@@ -453,7 +453,7 @@
     "message": "병합"
   },
   "mergeTaskSentToDesktop": {
-    "message": "온라인 병합 작업을 Ghost Downloader로 보냈어요"
+    "message": "온라인 병합 작업을 Super Video Downloader로 보냈어요"
   },
   "minInterceptSize": {
     "message": "최소 가로채기 크기"
@@ -605,7 +605,7 @@
     "message": "리소스를 브라우저 다운로드로 넘겼어요"
   },
   "resourceSentToDesktop": {
-    "message": "리소스를 Ghost Downloader로 보냈어요"
+    "message": "리소스를 Super Video Downloader로 보냈어요"
   },
   "restoringCapturedResources": {
     "message": "캡처한 리소스를 복원하는 중"
@@ -668,10 +668,10 @@
     }
   },
   "sendCurrentMediaToGhostDownloader": {
-    "message": "현재 미디어를 Ghost Downloader로 보내기"
+    "message": "현재 미디어를 Super Video Downloader로 보내기"
   },
   "sendToDesktop": {
-    "message": "Ghost Downloader로 보내기"
+    "message": "Super Video Downloader로 보내기"
   },
   "sending": {
     "message": "보내는 중"
@@ -683,7 +683,7 @@
     "message": "브라우저 다운로드로 넘겼어요"
   },
   "sentToDesktop": {
-    "message": "Ghost Downloader로 보냈어요"
+    "message": "Super Video Downloader로 보냈어요"
   },
   "serverUrlSaved": {
     "message": "주소를 저장했어요"

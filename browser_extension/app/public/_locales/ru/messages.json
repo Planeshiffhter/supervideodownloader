@@ -114,10 +114,10 @@
     "message": "Медиа"
   },
   "downloadWithGhostDownloader": {
-    "message": "Скачать через Ghost Downloader"
+    "message": "Скачать через Super Video Downloader"
   },
   "saveAsWithGhostDownloader": {
-    "message": "Сохранить как через Ghost Downloader"
+    "message": "Сохранить как через Super Video Downloader"
   },
   "downloading": {
     "message": "Загрузка"
@@ -288,10 +288,10 @@
     "message": "Не удалось обновить перехват загрузок"
   },
   "extensionDescription": {
-    "message": "Управление задачами Ghost Downloader и отправка ресурсов браузера в Ghost Downloader."
+    "message": "Управление задачами Super Video Downloader и отправка ресурсов браузера в Super Video Downloader."
   },
   "extensionName": {
-    "message": "Ghost Downloader for Browser"
+    "message": "Super Video Downloader for Browser"
   },
   "extensionVersionInfo": {
     "message": "Версия расширения $1",
@@ -453,7 +453,7 @@
     "message": "Объединить"
   },
   "mergeTaskSentToDesktop": {
-    "message": "Задача онлайн-объединения отправлена в Ghost Downloader"
+    "message": "Задача онлайн-объединения отправлена в Super Video Downloader"
   },
   "minInterceptSize": {
     "message": "Минимальный размер перехвата"
@@ -605,7 +605,7 @@
     "message": "Ресурс передан браузеру для загрузки"
   },
   "resourceSentToDesktop": {
-    "message": "Ресурс отправлен в Ghost Downloader"
+    "message": "Ресурс отправлен в Super Video Downloader"
   },
   "restoringCapturedResources": {
     "message": "Восстановление захваченных ресурсов"
@@ -668,10 +668,10 @@
     }
   },
   "sendCurrentMediaToGhostDownloader": {
-    "message": "Отправить текущее медиа в Ghost Downloader"
+    "message": "Отправить текущее медиа в Super Video Downloader"
   },
   "sendToDesktop": {
-    "message": "Отправить в Ghost Downloader"
+    "message": "Отправить в Super Video Downloader"
   },
   "sending": {
     "message": "Отправка"
@@ -683,7 +683,7 @@
     "message": "Передано браузеру для загрузки"
   },
   "sentToDesktop": {
-    "message": "Отправлено в Ghost Downloader"
+    "message": "Отправлено в Super Video Downloader"
   },
   "serverUrlSaved": {
     "message": "Адрес сохранён"

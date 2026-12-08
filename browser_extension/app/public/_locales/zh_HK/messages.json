@@ -114,10 +114,10 @@
     "message": "媒體按鈕"
   },
   "downloadWithGhostDownloader": {
-    "message": "用 Ghost Downloader 下載"
+    "message": "用 Super Video Downloader 下載"
   },
   "saveAsWithGhostDownloader": {
-    "message": "用 Ghost Downloader 另存為"
+    "message": "用 Super Video Downloader 另存為"
   },
   "downloading": {
     "message": "下載中"
@@ -288,10 +288,10 @@
     "message": "更新接管下載失敗"
   },
   "extensionDescription": {
-    "message": "管理 Ghost Downloader 任務，將瀏覽器資源傳送到 Ghost Downloader。"
+    "message": "管理 Super Video Downloader 任務，將瀏覽器資源傳送到 Super Video Downloader。"
   },
   "extensionName": {
-    "message": "Ghost Downloader for Browser"
+    "message": "Super Video Downloader for Browser"
   },
   "extensionVersionInfo": {
     "message": "擴充功能版本 $1",
@@ -453,7 +453,7 @@
     "message": "合併"
   },
   "mergeTaskSentToDesktop": {
-    "message": "線上合併任務已傳送至 Ghost Downloader"
+    "message": "線上合併任務已傳送至 Super Video Downloader"
   },
   "minInterceptSize": {
     "message": "最小接管大小"
@@ -605,7 +605,7 @@
     "message": "資源已交給瀏覽器下載"
   },
   "resourceSentToDesktop": {
-    "message": "資源已傳送至 Ghost Downloader"
+    "message": "資源已傳送至 Super Video Downloader"
   },
   "restoringCapturedResources": {
     "message": "正在恢復已捕捉的資源"
@@ -668,10 +668,10 @@
     }
   },
   "sendCurrentMediaToGhostDownloader": {
-    "message": "發送目前媒體至 Ghost Downloader"
+    "message": "發送目前媒體至 Super Video Downloader"
   },
   "sendToDesktop": {
-    "message": "傳送至 Ghost Downloader"
+    "message": "傳送至 Super Video Downloader"
   },
   "sending": {
     "message": "正在傳送"
@@ -683,7 +683,7 @@
     "message": "已交給瀏覽器下載"
   },
   "sentToDesktop": {
-    "message": "已傳送至 Ghost Downloader"
+    "message": "已傳送至 Super Video Downloader"
   },
   "serverUrlSaved": {
     "message": "地址已儲存"

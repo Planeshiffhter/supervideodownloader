@@ -114,10 +114,10 @@
     "message": "Nút phương tiện"
   },
   "downloadWithGhostDownloader": {
-    "message": "Tải bằng Ghost Downloader"
+    "message": "Tải bằng Super Video Downloader"
   },
   "saveAsWithGhostDownloader": {
-    "message": "Lưu dưới dạng bằng Ghost Downloader"
+    "message": "Lưu dưới dạng bằng Super Video Downloader"
   },
   "downloading": {
     "message": "Đang tải"
@@ -288,10 +288,10 @@
     "message": "Cập nhật chế độ bắt lượt tải thất bại"
   },
   "extensionDescription": {
-    "message": "Quản lý tác vụ Ghost Downloader và gửi tài nguyên trình duyệt tới Ghost Downloader."
+    "message": "Quản lý tác vụ Super Video Downloader và gửi tài nguyên trình duyệt tới Super Video Downloader."
   },
   "extensionName": {
-    "message": "Ghost Downloader for Browser"
+    "message": "Super Video Downloader for Browser"
   },
   "extensionVersionInfo": {
     "message": "Phiên bản tiện ích $1",
@@ -453,7 +453,7 @@
     "message": "Gộp"
   },
   "mergeTaskSentToDesktop": {
-    "message": "Đã gửi tác vụ gộp trực tuyến tới Ghost Downloader"
+    "message": "Đã gửi tác vụ gộp trực tuyến tới Super Video Downloader"
   },
   "minInterceptSize": {
     "message": "Kích thước tối thiểu để bắt liên kết"
@@ -605,7 +605,7 @@
     "message": "Đã chuyển tài nguyên cho trình duyệt tải"
   },
   "resourceSentToDesktop": {
-    "message": "Đã gửi tài nguyên tới Ghost Downloader"
+    "message": "Đã gửi tài nguyên tới Super Video Downloader"
   },
   "restoringCapturedResources": {
     "message": "Đang khôi phục tài nguyên đã bắt"
@@ -668,10 +668,10 @@
     }
   },
   "sendCurrentMediaToGhostDownloader": {
-    "message": "Gửi phương tiện hiện tại tới Ghost Downloader"
+    "message": "Gửi phương tiện hiện tại tới Super Video Downloader"
   },
   "sendToDesktop": {
-    "message": "Gửi tới Ghost Downloader"
+    "message": "Gửi tới Super Video Downloader"
   },
   "sending": {
     "message": "Đang gửi"
@@ -683,7 +683,7 @@
     "message": "Đã chuyển cho trình duyệt tải"
   },
   "sentToDesktop": {
-    "message": "Đã gửi tới Ghost Downloader"
+    "message": "Đã gửi tới Super Video Downloader"
   },
   "serverUrlSaved": {
     "message": "Đã lưu địa chỉ"

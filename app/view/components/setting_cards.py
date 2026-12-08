@@ -383,7 +383,7 @@ class AssociationCard(CollapsibleSettingCard):
         super().__init__(
             FluentIcon.LINK,
             self.tr("文件与协议关联"),
-            self.tr("选择交给 Ghost Downloader 打开的本地文件类型与链接协议"),
+            self.tr("选择交给 Super Video Downloader 打开的本地文件类型与链接协议"),
             parent=parent,
         )
         self._packs = packs

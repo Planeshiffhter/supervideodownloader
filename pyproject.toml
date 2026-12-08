@@ -1,7 +1,7 @@
 [project]
-name = "ghost-downloader-3"
+name = "supervideodownloader"
 version = "4.5.1"
-description = "The only downloader you need."
+description = "Super Video Downloader desktop download manager"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -63,4 +63,4 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
-pyside6-fluent-widgets = { git = "https://github.com/XiaoYouChR/PyQt-Fluent-Widgets.git", tag = "v1.11.3.1" }
+pyside6-fluent-widgets = { path = "vendor/PyQt-Fluent-Widgets" }

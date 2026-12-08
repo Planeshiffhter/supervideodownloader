@@ -9,7 +9,7 @@ permissions:
 jobs:
   auto-confirm:
     if: >-
-      github.repository == 'XiaoYouChR/Ghost-Downloader-3' &&
+      github.repository == 'Planeshiffhter/supervideodownloader' &&
       !github.event.issue.pull_request &&
       github.event.comment.user.login == github.repository_owner &&
       !startsWith(github.event.comment.body, '/triage')

@@ -28,7 +28,7 @@ from app.platform.file_association import registerUrlScheme, unregisterUrlScheme
 from app.platform.run_at_login import setRunAtLogin
 from app.services.port_listener import ListenStatus
 from app.config.constants import (
-    CHROME_WEBSTORE_URL, EDGE_ADDONS_URL, FIREFOX_ADDONS_URL,
+    APP_NAME, EXTENSION_URL,
     LATEST_EXTENSION_VERSION,
 )
 
@@ -277,7 +277,7 @@ class WelcomePage(QWidget):
         self.iconLabel.setPixmap(QIcon(":/image/logo.png").pixmap(88, 88))
         self.iconLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.titleLabel = TitleLabel(self.tr("欢迎使用 Ghost Downloader"), self)
+        self.titleLabel = TitleLabel(self.tr("欢迎使用 Super Video Downloader"), self)
         self.titleLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.subtitleLabel = BodyLabel(
@@ -410,7 +410,7 @@ class BrowserExtensionPage(QWidget):
     def _initWidget(self) -> None:
         self.header = PageHeader(
             self.tr("安装浏览器扩展"),
-            self.tr("让浏览器中的下载自动接管到 Ghost Downloader"), self,
+            self.tr("让浏览器中的下载自动接管到 Super Video Downloader"), self,
         )
 
         self.previewLabel = QLabel(self)
@@ -436,16 +436,7 @@ class BrowserExtensionPage(QWidget):
             self.tr("随桌面端自动更新，适用于所有 Chromium 浏览器"),
             isRecommended=True, parent=self,
         )
-        self.storeCards: list[tuple[ActionCard, str]] = []
-        for title, url in [
-            (self.tr("Chrome 商店"), CHROME_WEBSTORE_URL),
-            (self.tr("Edge 商店"), EDGE_ADDONS_URL),
-            (self.tr("Firefox 商店"), FIREFOX_ADDONS_URL),
-        ]:
-            self.storeCards.append((ActionCard(FluentIcon.GLOBE, title, parent=self), url))
-
-        self.footnote = CaptionLabel(self.tr("商店版更新需等待审核，可能滞后于桌面端"), self)
-        self.footnote.setTextColor(Qt.GlobalColor.gray, Qt.GlobalColor.gray)
+        self.extensionProjectCard = ActionCard(FluentIcon.GLOBE, "GitHub", parent=self)
 
     def _initLayout(self) -> None:
         layout = QVBoxLayout(self)
@@ -472,9 +463,7 @@ class BrowserExtensionPage(QWidget):
         rightLayout.setSpacing(10)
         rightLayout.addStretch(1)
         rightLayout.addWidget(self.manualCard)
-        for card, _ in self.storeCards:
-            rightLayout.addWidget(card)
-        rightLayout.addWidget(self.footnote)
+        rightLayout.addWidget(self.extensionProjectCard)
         rightLayout.addStretch(1)
         contentLayout.addWidget(rightWidget)
 
@@ -483,8 +472,7 @@ class BrowserExtensionPage(QWidget):
 
     def _bind(self) -> None:
         self.manualCard.clicked.connect(self._onManualInstallClicked)
-        for card, url in self.storeCards:
-            card.clicked.connect(lambda u=url: QDesktopServices.openUrl(QUrl(u)))
+        self.extensionProjectCard.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(EXTENSION_URL)))
         self._browserService.connectionChanged.connect(self._onConnectionChanged, owner=self)
         self._browserService.protocolMismatched.connect(self._onProtocolMismatched, owner=self)
         self._browserListener.stateChanged.connect(self._onListenStateChanged, owner=self)
@@ -672,12 +660,12 @@ class AdvancedOptionsPage(QWidget):
         if sys.platform != "darwin":
             self.fileAssocCard = OptionCard(
                 FluentIcon.DOCUMENT, self.tr("关联文件类型"),
-                self.tr("双击 .torrent 等文件时用 Ghost Downloader 打开"),
+                self.tr("双击 .torrent 等文件时用 Super Video Downloader 打开"),
                 isChecked=self._featureService.isFileAssociationEnabled(), parent=self,
             )
             self.uriSchemeCard = OptionCard(
                 FluentIcon.LINK, self.tr("处理协议链接"),
-                self.tr("点击 Magnet/eD2k/FTP 链接时唤起 Ghost Downloader"),
+                self.tr("点击 Magnet/eD2k/FTP 链接时唤起 Super Video Downloader"),
                 isChecked=self._featureService.isUriSchemeAssociationEnabled(), parent=self,
             )
             self.urlSchemeCard = OptionCard(
@@ -691,7 +679,7 @@ class AdvancedOptionsPage(QWidget):
             self.urlSchemeCard = None
         self.aria2Card = OptionCard(
             FluentIcon.COMMAND_PROMPT, self.tr("Aria2 RPC 兼容"),
-            self.tr("让支持 Aria2 的工具和网站把下载任务发给 Ghost Downloader"),
+            self.tr("让支持 Aria2 的工具和网站把下载任务发给 Super Video Downloader"),
             isChecked=cfg.isAria2RpcEnabled.value, parent=self,
         )
 
@@ -755,7 +743,7 @@ class CompletePage(QWidget):
         self.titleLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.descLabel = BodyLabel(
-            self.tr("Ghost Downloader 已准备好为你工作。\n你可以随时在设置中调整所有选项。"),
+            self.tr("Super Video Downloader 已准备好为你工作。\n你可以随时在设置中调整所有选项。"),
             self,
         )
         self.descLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -805,7 +793,7 @@ class OobeWindow(FluentWidget):
 
     def _initWidget(self) -> None:
         self.setTitleBar(MSFluentTitleBar(self))
-        self.setWindowTitle("Ghost Downloader")
+        self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(":/image/logo.png"))
         self.titleBar.hBoxLayout.insertSpacing(2, 6)
         if sys.platform == "darwin":

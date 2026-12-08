@@ -16,7 +16,7 @@
     <message>
       <location filename="../../view/windows/oobe_window.py" line="664"/>
       <source>复制下载链接时由本程序接管</source>
-      <translation>다운로드 링크를 복사하면 Ghost Downloader가 받아요</translation>
+      <translation>다운로드 링크를 복사하면 Super Video Downloader가 받아요</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="668"/>
@@ -35,8 +35,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="675"/>
-      <source>双击 .torrent 等文件时用 Ghost Downloader 打开</source>
-      <translation>.torrent 같은 파일을 두 번 누르면 Ghost Downloader로 열어요</translation>
+      <source>双击 .torrent 等文件时用 Super Video Downloader 打开</source>
+      <translation>.torrent 같은 파일을 두 번 누르면 Super Video Downloader로 열어요</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="679"/>
@@ -45,8 +45,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="680"/>
-      <source>点击 Magnet/eD2k/FTP 链接时唤起 Ghost Downloader</source>
-      <translation>마그넷/eD2k/FTP 링크를 누르면 Ghost Downloader를 실행해요</translation>
+      <source>点击 Magnet/eD2k/FTP 链接时唤起 Super Video Downloader</source>
+      <translation>마그넷/eD2k/FTP 링크를 누르면 Super Video Downloader를 실행해요</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="684"/>
@@ -65,8 +65,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="694"/>
-      <source>让支持 Aria2 的工具和网站把下载任务发给 Ghost Downloader</source>
-      <translation>Aria2를 쓰는 도구와 사이트에서 Ghost Downloader로 다운로드를 보낼 수 있어요</translation>
+      <source>让支持 Aria2 的工具和网站把下载任务发给 Super Video Downloader</source>
+      <translation>Aria2를 쓰는 도구와 사이트에서 Super Video Downloader로 다운로드를 보낼 수 있어요</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="658"/>
@@ -152,8 +152,8 @@
     </message>
     <message>
       <location filename="../../view/components/setting_cards.py" line="386"/>
-      <source>选择交给 Ghost Downloader 打开的本地文件类型与链接协议</source>
-      <translation>Ghost Downloader로 열 파일 형식과 링크 프로토콜을 골라요</translation>
+      <source>选择交给 Super Video Downloader 打开的本地文件类型与链接协议</source>
+      <translation>Super Video Downloader로 열 파일 형식과 링크 프로토콜을 골라요</translation>
     </message>
     <message>
       <location filename="../../view/components/setting_cards.py" line="406"/>
@@ -1007,8 +1007,8 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="413"/>
-      <source>让浏览器中的下载自动接管到 Ghost Downloader</source>
-      <translation>브라우저 다운로드를 Ghost Downloader가 자동으로 받아요</translation>
+      <source>让浏览器中的下载自动接管到 Super Video Downloader</source>
+      <translation>브라우저 다운로드를 Super Video Downloader가 자동으로 받아요</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="425"/>
@@ -1388,9 +1388,9 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="758"/>
-      <source>Ghost Downloader 已准备好为你工作。
+      <source>Super Video Downloader 已准备好为你工作。
 你可以随时在设置中调整所有选项。</source>
-      <translation>Ghost Downloader를 사용할 준비가 끝났어요.
+      <translation>Super Video Downloader를 사용할 준비가 끝났어요.
 설정에서 언제든지 옵션을 바꿀 수 있어요.</translation>
     </message>
     <message>
@@ -2885,14 +2885,14 @@ cURL 명령이 여러 개면 첫 번째만 써요
     </message>
     <message>
       <location filename="../../view/windows/main_window.py" line="305"/>
-      <source>浏览器扩展正在请求连接到 Ghost Downloader。
+      <source>浏览器扩展正在请求连接到 Super Video Downloader。
 
 来源: {0}
 客户端: {1}
 扩展版本: {2}
 
 仅在你刚刚点击扩展里的&quot;自动配对&quot;时允许。</source>
-      <translation>브라우저 확장 프로그램이 Ghost Downloader에 연결을 요청했어요.
+      <translation>브라우저 확장 프로그램이 Super Video Downloader에 연결을 요청했어요.
 
 출처: {0}
 클라이언트: {1}
@@ -4470,8 +4470,8 @@ cURL 명령이 여러 개면 첫 번째만 써요
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="369"/>
-      <source>通过提供反馈来帮助我们改进 Ghost Downloader，也可查看日志排查问题</source>
-      <translation>피드백을 보내 Ghost Downloader를 더 나아지게 해 주세요. 로그를 보고 문제를 찾을 수도 있어요.</translation>
+      <source>通过提供反馈来帮助我们改进 Super Video Downloader，也可查看日志排查问题</source>
+      <translation>피드백을 보내 Super Video Downloader를 더 나아지게 해 주세요. 로그를 보고 문제를 찾을 수도 있어요.</translation>
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="375"/>
@@ -4649,7 +4649,7 @@ cURL 명령이 여러 개면 첫 번째만 써요
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="300"/>
-      <source>在系统启动时静默运行 Ghost Downloader</source>
+      <source>在系统启动时静默运行 Super Video Downloader</source>
       <translation>로그인하면 백그라운드에서 조용히 실행해요</translation>
     </message>
     <message>
@@ -5488,8 +5488,8 @@ cURL 명령이 여러 개면 첫 번째만 써요
     </message>
     <message>
       <location filename="../../../features/m3u8_pack/i18n.py" line="14"/>
-      <source>macOS 阻止了访问下载目录，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Ghost Downloader</source>
-      <translation>macOS가 다운로드 폴더 접근을 막았어요. 시스템 설정 &gt; 개인정보 보호 및 보안 &gt; 전체 디스크 접근 권한에서 Ghost Downloader를 추가해 주세요.</translation>
+      <source>macOS 阻止了访问下载目录，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Super Video Downloader</source>
+      <translation>macOS가 다운로드 폴더 접근을 막았어요. 시스템 설정 &gt; 개인정보 보호 및 보안 &gt; 전체 디스크 접근 권한에서 Super Video Downloader를 추가해 주세요.</translation>
     </message>
     <message>
       <location filename="../../../features/m3u8_pack/i18n.py" line="15"/>
@@ -5783,8 +5783,8 @@ cURL 명령이 여러 개면 첫 번째만 써요
     </message>
     <message>
       <location filename="../../view/pages/task_page.py" line="904"/>
-      <source>macOS 阻止了文件删除，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Ghost Downloader</source>
-      <translation>macOS가 파일 삭제를 막았어요. 시스템 설정 &gt; 개인정보 보호 및 보안 &gt; 전체 디스크 접근 권한에서 Ghost Downloader를 추가해 주세요.</translation>
+      <source>macOS 阻止了文件删除，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Super Video Downloader</source>
+      <translation>macOS가 파일 삭제를 막았어요. 시스템 설정 &gt; 개인정보 보호 및 보안 &gt; 전체 디스크 접근 권한에서 Super Video Downloader를 추가해 주세요.</translation>
     </message>
     <message>
       <location filename="../../view/pages/task_page.py" line="909"/>
@@ -6186,8 +6186,8 @@ cURL 명령이 여러 개면 첫 번째만 써요
     <name>WelcomePage</name>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="280"/>
-      <source>欢迎使用 Ghost Downloader</source>
-      <translation>Ghost Downloader에 오신 것을 환영해요</translation>
+      <source>欢迎使用 Super Video Downloader</source>
+      <translation>Super Video Downloader에 오신 것을 환영해요</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="284"/>

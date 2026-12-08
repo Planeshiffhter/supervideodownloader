@@ -63,7 +63,7 @@ try {
   await access(upstreamContentScript);
 } catch {
   throw new Error(
-    "Missing browser_extension/upstream files. Run `git submodule update --init --recursive browser_extension/upstream` first.",
+    "Missing browser_extension/upstream files. Restore the tracked Cat Catch source from this checkout.",
   );
 }
 

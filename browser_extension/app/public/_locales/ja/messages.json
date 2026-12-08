@@ -114,10 +114,10 @@
     "message": "メディアボタン"
   },
   "downloadWithGhostDownloader": {
-    "message": "Ghost Downloader でダウンロード"
+    "message": "Super Video Downloader でダウンロード"
   },
   "saveAsWithGhostDownloader": {
-    "message": "Ghost Downloader で名前を付けて保存"
+    "message": "Super Video Downloader で名前を付けて保存"
   },
   "downloading": {
     "message": "ダウンロード中"
@@ -288,10 +288,10 @@
     "message": "ダウンロード引継ぎの更新に失敗しました"
   },
   "extensionDescription": {
-    "message": "Ghost Downloaderのタスクを管理し、ブラウザリソースをGhost Downloaderに送信します。"
+    "message": "Super Video Downloaderのタスクを管理し、ブラウザリソースをSuper Video Downloaderに送信します。"
   },
   "extensionName": {
-    "message": "Ghost Downloader for Browser"
+    "message": "Super Video Downloader for Browser"
   },
   "extensionVersionInfo": {
     "message": "拡張機能バージョン $1",
@@ -453,7 +453,7 @@
     "message": "マージ"
   },
   "mergeTaskSentToDesktop": {
-    "message": "オンラインマージタスクが Ghost Downloader に送信されました"
+    "message": "オンラインマージタスクが Super Video Downloader に送信されました"
   },
   "minInterceptSize": {
     "message": "最小インターセプトサイズ"
@@ -605,7 +605,7 @@
     "message": "リソースをブラウザのダウンロードに渡しました"
   },
   "resourceSentToDesktop": {
-    "message": "リソースを Ghost Downloader に送信しました"
+    "message": "リソースを Super Video Downloader に送信しました"
   },
   "restoringCapturedResources": {
     "message": "キャプチャ済みリソースを復元中"
@@ -668,10 +668,10 @@
     }
   },
   "sendCurrentMediaToGhostDownloader": {
-    "message": "現在のメディアを Ghost Downloader に送信"
+    "message": "現在のメディアを Super Video Downloader に送信"
   },
   "sendToDesktop": {
-    "message": "Ghost Downloader に送信"
+    "message": "Super Video Downloader に送信"
   },
   "sending": {
     "message": "送信中"
@@ -683,7 +683,7 @@
     "message": "ブラウザのダウンロードに渡しました"
   },
   "sentToDesktop": {
-    "message": "Ghost Downloader に送信しました"
+    "message": "Super Video Downloader に送信しました"
   },
   "serverUrlSaved": {
     "message": "アドレスが保存されました"

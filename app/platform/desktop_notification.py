@@ -23,6 +23,7 @@ from qfluentwidgets import (
     TransparentToolButton, isDarkTheme, qconfig,
 )
 
+from app.config.constants import APP_NAME
 from app.platform.desktop import openFile, revealInFolder
 from app.platform.windows import isGreaterEqualWin11
 from app.signal import Signal
@@ -33,7 +34,6 @@ if TYPE_CHECKING:
     from app.models.task import Task, TaskError
     from app.services.browser_service import PairRequest
 
-APP_NAME = "Ghost Downloader"
 LOGO_RESOURCE = ":/image/logo.png"
 SOUND_RESOURCE = ":/res/completed_task.wav"
 COMPLETE_SOUND = Sound(name="complete")

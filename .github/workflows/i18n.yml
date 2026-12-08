@@ -29,7 +29,7 @@ env:
 
 jobs:
   sync:
-    if: github.repository == 'XiaoYouChR/Ghost-Downloader-3'
+    if: github.repository == 'Planeshiffhter/supervideodownloader' && vars.ENABLE_CROWDIN_SYNC == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Mask API key
@@ -37,12 +37,6 @@ jobs:
         run: echo "::add-mask::${{ inputs.api_key }}"
 
       - uses: actions/checkout@v7
-
-      - uses: actions/checkout@v7
-        with:
-          repository: XiaoYouChR/Ghost-Downloader-Android
-          token: ${{ secrets.ANDROID_REPO_TOKEN }}
-          path: android
 
       - uses: actions/setup-python@v7
         with:
@@ -57,7 +51,6 @@ jobs:
         run: |
           python scripts/sync_i18n_res.py
           crowdin upload sources --no-progress
-          (cd android && crowdin upload sources --no-progress)
 
       - name: Machine translate English
         if: inputs.api_key != ''
@@ -67,16 +60,13 @@ jobs:
           TRANSLATE_API_KEY: ${{ inputs.api_key }}
         run: |
           crowdin download -l en-US --no-progress
-          (cd android && crowdin download -l en-US --no-progress)
           python scripts/translate_i18n.py
           crowdin upload translations -l en-US --no-progress
-          (cd android && crowdin upload translations -l en-US --no-progress)
 
       - name: Download translations
         run: |
           languages=$(python scripts/list_i18n_languages.py)
           crowdin download $languages --no-progress
-          (cd android && crowdin download $languages --no-progress)
           python scripts/sync_i18n_res.py
 
       - name: Update Crowdin contributors
@@ -106,18 +96,3 @@ jobs:
             browser_extension/app/public/_locales/**
             README.md
             README_zh.md
-
-      - name: Create Android translation pull request
-        uses: peter-evans/create-pull-request@v8
-        with:
-          path: android
-          token: ${{ secrets.ANDROID_REPO_TOKEN }}
-          branch: chore/crowdin-translations
-          author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
-          delete-branch: true
-          title: "chore(i18n): 同步 Crowdin 译文"
-          commit-message: "chore(i18n): 同步 Crowdin 译文"
-          body: 由公开仓库的 i18n workflow 从 Crowdin 下载译文后自动生成。
-          add-paths: |
-            app/src/main/res/values*/strings*.xml
-            app/src/main/java/com/xychr/ghostdownloader/i18n/EngineStrings.kt

@@ -18,7 +18,7 @@ from qfluentwidgets.common.style_sheet import updateStyleSheet
 from qfluentwidgets.components.dialog_box.mask_dialog_base import MaskDialogBase
 
 from app.config.cfg import CloseMode, cfg
-from app.config.constants import DONATE_URL, FEEDBACK_URL
+from app.config.constants import APP_NAME, FEEDBACK_URL
 from app.config.paths import APP_DATA_DIR
 from app.platform.desktop import raiseWindow, revealInFolder
 from app.services.task_draft import TaskDraft
@@ -128,7 +128,7 @@ class MainWindow(MSFluentWindow):
 
     def _initWidget(self) -> None:
         self.setWindowIcon(QIcon(":/image/logo.png"))
-        self.setWindowTitle("Ghost Downloader")
+        self.setWindowTitle(APP_NAME)
         self.setMinimumSize(960, 540)
         if sys.platform == "darwin" and cfg.backgroundEffect.value != "None":
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -302,7 +302,7 @@ class MainWindow(MSFluentWindow):
 
     def onPairRequested(self, request: PairRequest) -> None:
         content = self.tr(
-            "浏览器扩展正在请求连接到 Ghost Downloader。\n\n"
+            "浏览器扩展正在请求连接到 Super Video Downloader。\n\n"
             "来源: {0}\n客户端: {1}\n扩展版本: {2}\n\n"
             "仅在你刚刚点击扩展里的\"自动配对\"时允许。"
         ).format(request.peerAddress, request.clientKind or self.tr("浏览器扩展"),
@@ -365,9 +365,6 @@ class MainWindow(MSFluentWindow):
         detailButton = PushButton(FluentIcon.CHAT, self.tr("查看详情"))
         detailButton.clicked.connect(self._showReleaseDetails)
         infoBar.addWidget(detailButton)
-        sponsorButton = PushButton(FluentIcon.HEART, self.tr("请作者喝咖啡"))
-        sponsorButton.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(DONATE_URL)))
-        infoBar.addWidget(sponsorButton)
         infoBar.show()
 
     def showPackUpdateReady(self, label: str) -> None:

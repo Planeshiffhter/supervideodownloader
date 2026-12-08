@@ -35,8 +35,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="675"/>
-      <source>双击 .torrent 等文件时用 Ghost Downloader 打开</source>
-      <translation>Mở tệp .torrent và các định dạng hỗ trợ bằng Ghost Downloader</translation>
+      <source>双击 .torrent 等文件时用 Super Video Downloader 打开</source>
+      <translation>Mở tệp .torrent và các định dạng hỗ trợ bằng Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="679"/>
@@ -45,8 +45,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="680"/>
-      <source>点击 Magnet/eD2k/FTP 链接时唤起 Ghost Downloader</source>
-      <translation>Mở Ghost Downloader khi nhấp vào liên kết Magnet/eD2k/FTP</translation>
+      <source>点击 Magnet/eD2k/FTP 链接时唤起 Super Video Downloader</source>
+      <translation>Mở Super Video Downloader khi nhấp vào liên kết Magnet/eD2k/FTP</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="684"/>
@@ -65,8 +65,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="694"/>
-      <source>让支持 Aria2 的工具和网站把下载任务发给 Ghost Downloader</source>
-      <translation>Cho phép các công cụ và trang web hỗ trợ Aria2 gửi tác vụ tải xuống tới Ghost Downloader</translation>
+      <source>让支持 Aria2 的工具和网站把下载任务发给 Super Video Downloader</source>
+      <translation>Cho phép các công cụ và trang web hỗ trợ Aria2 gửi tác vụ tải xuống tới Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="658"/>
@@ -152,8 +152,8 @@
     </message>
     <message>
       <location filename="../../view/components/setting_cards.py" line="386"/>
-      <source>选择交给 Ghost Downloader 打开的本地文件类型与链接协议</source>
-      <translation>Chọn loại tệp cục bộ và giao thức liên kết để mở bằng Ghost Downloader</translation>
+      <source>选择交给 Super Video Downloader 打开的本地文件类型与链接协议</source>
+      <translation>Chọn loại tệp cục bộ và giao thức liên kết để mở bằng Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/components/setting_cards.py" line="406"/>
@@ -1007,8 +1007,8 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="413"/>
-      <source>让浏览器中的下载自动接管到 Ghost Downloader</source>
-      <translation>Tự động chuyển các lượt tải từ trình duyệt sang Ghost Downloader</translation>
+      <source>让浏览器中的下载自动接管到 Super Video Downloader</source>
+      <translation>Tự động chuyển các lượt tải từ trình duyệt sang Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="425"/>
@@ -1388,9 +1388,9 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="758"/>
-      <source>Ghost Downloader 已准备好为你工作。
+      <source>Super Video Downloader 已准备好为你工作。
 你可以随时在设置中调整所有选项。</source>
-      <translation>Ghost Downloader đã sẵn sàng hoạt động.
+      <translation>Super Video Downloader đã sẵn sàng hoạt động.
 Bạn có thể điều chỉnh mọi tùy chọn trong Cài đặt bất cứ lúc nào.</translation>
     </message>
     <message>
@@ -2885,14 +2885,14 @@ chọn "Không mô phỏng" để gửi nguyên bản</translation>
     </message>
     <message>
       <location filename="../../view/windows/main_window.py" line="305"/>
-      <source>浏览器扩展正在请求连接到 Ghost Downloader。
+      <source>浏览器扩展正在请求连接到 Super Video Downloader。
 
 来源: {0}
 客户端: {1}
 扩展版本: {2}
 
 仅在你刚刚点击扩展里的&quot;自动配对&quot;时允许。</source>
-      <translation>Một tiện ích trình duyệt đang yêu cầu ghép nối với Ghost Downloader.
+      <translation>Một tiện ích trình duyệt đang yêu cầu ghép nối với Super Video Downloader.
 
 Nguồn: {0}
 Ứng dụng: {1}
@@ -4473,8 +4473,8 @@ di chuyển hoặc ổ đĩa chứa tệp chưa được kết nối</translatio
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="369"/>
-      <source>通过提供反馈来帮助我们改进 Ghost Downloader，也可查看日志排查问题</source>
-      <translation>Giúp cải thiện Ghost Downloader bằng cách gửi phản hồi,
+      <source>通过提供反馈来帮助我们改进 Super Video Downloader，也可查看日志排查问题</source>
+      <translation>Giúp cải thiện Super Video Downloader bằng cách gửi phản hồi,
 hoặc xem nhật ký để khắc phục sự cố</translation>
     </message>
     <message>
@@ -4654,8 +4654,8 @@ Dữ liệu sẽ được sao chép sang vị trí mới và ứng dụng sẽ t
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="300"/>
-      <source>在系统启动时静默运行 Ghost Downloader</source>
-      <translation>Chạy thu nhỏ Ghost Downloader khi khởi động hệ thống</translation>
+      <source>在系统启动时静默运行 Super Video Downloader</source>
+      <translation>Chạy thu nhỏ Super Video Downloader khi khởi động hệ thống</translation>
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="390"/>
@@ -5493,8 +5493,8 @@ Dữ liệu sẽ được sao chép sang vị trí mới và ứng dụng sẽ t
     </message>
     <message>
       <location filename="../../../features/m3u8_pack/i18n.py" line="14"/>
-      <source>macOS 阻止了访问下载目录，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Ghost Downloader</source>
-      <translation>macOS đã chặn quyền truy cập thư mục tải xuống, vui lòng thêm Ghost Downloader vào Cài đặt hệ thống &gt; Quyền riêng tư &amp; Bảo mật &gt; Quyền truy cập toàn bộ ổ đĩa</translation>
+      <source>macOS 阻止了访问下载目录，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Super Video Downloader</source>
+      <translation>macOS đã chặn quyền truy cập thư mục tải xuống, vui lòng thêm Super Video Downloader vào Cài đặt hệ thống &gt; Quyền riêng tư &amp; Bảo mật &gt; Quyền truy cập toàn bộ ổ đĩa</translation>
     </message>
     <message>
       <location filename="../../../features/m3u8_pack/i18n.py" line="15"/>
@@ -5788,8 +5788,8 @@ Dữ liệu sẽ được sao chép sang vị trí mới và ứng dụng sẽ t
     </message>
     <message>
       <location filename="../../view/pages/task_page.py" line="904"/>
-      <source>macOS 阻止了文件删除，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Ghost Downloader</source>
-      <translation>macOS đã chặn xóa tệp, vui lòng thêm Ghost Downloader vào
+      <source>macOS 阻止了文件删除，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Super Video Downloader</source>
+      <translation>macOS đã chặn xóa tệp, vui lòng thêm Super Video Downloader vào
 Cài đặt hệ thống &gt; Quyền riêng tư &amp; Bảo mật &gt; Quyền truy cập toàn bộ ổ đĩa</translation>
     </message>
     <message>
@@ -6192,8 +6192,8 @@ Cài đặt hệ thống &gt; Quyền riêng tư &amp; Bảo mật &gt; Quyền 
     <name>WelcomePage</name>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="280"/>
-      <source>欢迎使用 Ghost Downloader</source>
-      <translation>Chào mừng đến với Ghost Downloader</translation>
+      <source>欢迎使用 Super Video Downloader</source>
+      <translation>Chào mừng đến với Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="284"/>

@@ -35,8 +35,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="675"/>
-      <source>双击 .torrent 等文件时用 Ghost Downloader 打开</source>
-      <translation>.torrent- und andere Dateien per Doppelklick mit Ghost Downloader öffnen</translation>
+      <source>双击 .torrent 等文件时用 Super Video Downloader 打开</source>
+      <translation>.torrent- und andere Dateien per Doppelklick mit Super Video Downloader öffnen</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="679"/>
@@ -45,8 +45,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="680"/>
-      <source>点击 Magnet/eD2k/FTP 链接时唤起 Ghost Downloader</source>
-      <translation>Magnet-/eD2k-/FTP-Links mit Ghost Downloader öffnen</translation>
+      <source>点击 Magnet/eD2k/FTP 链接时唤起 Super Video Downloader</source>
+      <translation>Magnet-/eD2k-/FTP-Links mit Super Video Downloader öffnen</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="684"/>
@@ -65,8 +65,8 @@
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="694"/>
-      <source>让支持 Aria2 的工具和网站把下载任务发给 Ghost Downloader</source>
-      <translation>Aria2-kompatible Tools und Websites können Download-Aufgaben an Ghost Downloader senden</translation>
+      <source>让支持 Aria2 的工具和网站把下载任务发给 Super Video Downloader</source>
+      <translation>Aria2-kompatible Tools und Websites können Download-Aufgaben an Super Video Downloader senden</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="658"/>
@@ -152,8 +152,8 @@
     </message>
     <message>
       <location filename="../../view/components/setting_cards.py" line="386"/>
-      <source>选择交给 Ghost Downloader 打开的本地文件类型与链接协议</source>
-      <translation>Lokale Dateitypen und Linkprotokolle auswählen, die mit Ghost Downloader geöffnet werden sollen</translation>
+      <source>选择交给 Super Video Downloader 打开的本地文件类型与链接协议</source>
+      <translation>Lokale Dateitypen und Linkprotokolle auswählen, die mit Super Video Downloader geöffnet werden sollen</translation>
     </message>
     <message>
       <location filename="../../view/components/setting_cards.py" line="406"/>
@@ -1003,8 +1003,8 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="413"/>
-      <source>让浏览器中的下载自动接管到 Ghost Downloader</source>
-      <translation>Downloads aus dem Browser automatisch von Ghost Downloader übernehmen lassen</translation>
+      <source>让浏览器中的下载自动接管到 Super Video Downloader</source>
+      <translation>Downloads aus dem Browser automatisch von Super Video Downloader übernehmen lassen</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="425"/>
@@ -1384,9 +1384,9 @@ http://example.com/{mp4,mkv}/video</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="758"/>
-      <source>Ghost Downloader 已准备好为你工作。
+      <source>Super Video Downloader 已准备好为你工作。
 你可以随时在设置中调整所有选项。</source>
-      <translation>Ghost Downloader ist jetzt bereit für dich!
+      <translation>Super Video Downloader ist jetzt bereit für dich!
 Du kannst alle Optionen jederzeit in den Einstellungen anpassen.</translation>
     </message>
     <message>
@@ -2881,7 +2881,7 @@ mit „Keine Emulation“ werden sie unverändert gesendet</translation>
     </message>
     <message>
       <location filename="../../view/windows/main_window.py" line="305"/>
-      <source>浏览器扩展正在请求连接到 Ghost Downloader。
+      <source>浏览器扩展正在请求连接到 Super Video Downloader。
 
 来源: {0}
 客户端: {1}
@@ -4461,8 +4461,8 @@ verursacht durch Dateioperationen oder mögliche Datenträger-Trennungen</transl
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="369"/>
-      <source>通过提供反馈来帮助我们改进 Ghost Downloader，也可查看日志排查问题</source>
-      <translation>Helfen Sie, Ghost Downloader durch Feedback zu verbessern,
+      <source>通过提供反馈来帮助我们改进 Super Video Downloader，也可查看日志排查问题</source>
+      <translation>Helfen Sie, Super Video Downloader durch Feedback zu verbessern,
 oder sehen Sie sich die Protokolle zur Fehlerbehebung an</translation>
     </message>
     <message>
@@ -4642,8 +4642,8 @@ Daten werden an den neuen Speicherort kopiert und die App wird anschließend bee
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="300"/>
-      <source>在系统启动时静默运行 Ghost Downloader</source>
-      <translation>Ghost Downloader beim Systemstart minimiert starten</translation>
+      <source>在系统启动时静默运行 Super Video Downloader</source>
+      <translation>Super Video Downloader beim Systemstart minimiert starten</translation>
     </message>
     <message>
       <location filename="../../view/pages/setting_page.py" line="390"/>
@@ -5481,8 +5481,8 @@ Daten werden an den neuen Speicherort kopiert und die App wird anschließend bee
     </message>
     <message>
       <location filename="../../../features/m3u8_pack/i18n.py" line="14"/>
-      <source>macOS 阻止了访问下载目录，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Ghost Downloader</source>
-      <translation>macOS hat den Zugriff auf den Downloadordner verweigert; bitte fügen Sie Ghost Downloader unter Systemeinstellungen &gt; Datenschutz &amp; Sicherheit &gt; Vollständiger Festplattenzugriff hinzu</translation>
+      <source>macOS 阻止了访问下载目录，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Super Video Downloader</source>
+      <translation>macOS hat den Zugriff auf den Downloadordner verweigert; bitte fügen Sie Super Video Downloader unter Systemeinstellungen &gt; Datenschutz &amp; Sicherheit &gt; Vollständiger Festplattenzugriff hinzu</translation>
     </message>
     <message>
       <location filename="../../../features/m3u8_pack/i18n.py" line="15"/>
@@ -5776,8 +5776,8 @@ Daten werden an den neuen Speicherort kopiert und die App wird anschließend bee
     </message>
     <message>
       <location filename="../../view/pages/task_page.py" line="904"/>
-      <source>macOS 阻止了文件删除，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Ghost Downloader</source>
-      <translation>macOS hat das Löschen von Dateien verweigert; bitte fügen Sie Ghost Downloader unter Systemeinstellungen &gt; Datenschutz &amp; Sicherheit &gt; Vollständiger Festplattenzugriff hinzu</translation>
+      <source>macOS 阻止了文件删除，请在 系统设置 &gt; 隐私与安全性 &gt; 完全磁盘访问权限 中添加 Super Video Downloader</source>
+      <translation>macOS hat das Löschen von Dateien verweigert; bitte fügen Sie Super Video Downloader unter Systemeinstellungen &gt; Datenschutz &amp; Sicherheit &gt; Vollständiger Festplattenzugriff hinzu</translation>
     </message>
     <message>
       <location filename="../../view/pages/task_page.py" line="909"/>
@@ -6179,8 +6179,8 @@ Daten werden an den neuen Speicherort kopiert und die App wird anschließend bee
     <name>WelcomePage</name>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="280"/>
-      <source>欢迎使用 Ghost Downloader</source>
-      <translation>Willkommen bei Ghost Downloader</translation>
+      <source>欢迎使用 Super Video Downloader</source>
+      <translation>Willkommen bei Super Video Downloader</translation>
     </message>
     <message>
       <location filename="../../view/windows/oobe_window.py" line="284"/>

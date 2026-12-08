@@ -2,32 +2,18 @@
   <a href="README_zh.md">简体中文</a> | English
 </h4>
 
-> [!NOTE]
-> <p align="center"><a href="https://www.swiftproxy.net/?ref=GhostDownloader"><img width="550" alt="Swiftproxy AD" src=".github/assets/ad/Swiftproxy.webp" /></a></p>
->
-> [Swiftproxy](https://www.swiftproxy.net/?ref=GhostDownloader) – Premium Global Residential Proxy Network
-Swiftproxy provides 90M+ real residential IPs across 220+ locations worldwide, helping users access global content and manage location-specific network connections. With rotating and static residential proxies, flexible geo-targeting, and HTTP(S)/SOCKS5 support, Swiftproxy is ideal for cross-region downloads, network testing, and browser automation. Free testing available, with 10% off using code `PROXY90`.
-
 <!-- PROJECT LOGO -->
 <div align="center">
 
-![Banner](.github/assets/banner.webp)
-
-<a href="https://trendshift.io/repositories/13847?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-13847" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/13847/daily?language=Python" alt="XiaoYouChR%2FGhost-Downloader-3 | Trendshift" width="250" height="55"/></a>
-<a href="https://trendshift.io/repositories/13847?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-13847" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/13847" alt="XiaoYouChR%2FGhost-Downloader-3 | Trendshift" width="250" height="55"/></a>
-
-## The only downloader you need
+# Super Video Downloader
 
 [![Forks][forks-shield]][forks-url]
 [![Stargazers][stars-shield]][stars-url]
 [![Issues][issues-shield]][issues-url]
 [![Release][release-shield]][release-url]
 [![Downloads][downloads-shield]][release-url]
-[![AtomGit Downloads][atomgit-downloads-shield]][atomgit-downloads-url]
-[![QQGroup](https://img.shields.io/badge/QQ_Group-756042420-blue.svg?color=blue&style=for-the-badge)](https://qm.qq.com/q/gPk6FR1Hby)
-[![Discord](https://img.shields.io/discord/1527965717973176391?style=for-the-badge&logo=discord&logoColor=white&label=Discord&color=%235865F2)](https://discord.gg/fKfhkPumEM)
 
-##### [Documentation](https://gd.xychr.com/en/docs/) · [Watch Video](https://www.youtube.com/watch?v=QQRa8nDmNbc) · [Report Bug](https://github.com/XiaoYouChR/Ghost-Downloader-3/issues/new?template=bug_report.yml) · [Request Feature](https://github.com/XiaoYouChR/Ghost-Downloader-3/issues/new?template=feature_request.yml)
+[Releases](https://github.com/Planeshiffhter/supervideodownloader/releases) · [Report Bug](https://github.com/Planeshiffhter/supervideodownloader/issues/new?template=bug_report_en.yml) · [Request Feature](https://github.com/Planeshiffhter/supervideodownloader/issues/new?template=feature_request_en.yml)
 
 </div>
 
@@ -43,7 +29,7 @@ Swiftproxy provides 90M+ real residential IPs across 220+ locations worldwide, h
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
-Started as a passion project to help a Bilibili creator manage resources. Now it ships on four platforms, handles virtually every download protocol, and has a growing Feature Packs plugin ecosystem.
+Super Video Downloader is a standalone GPLv3 fork of [Ghost-Downloader-3](https://github.com/XiaoYouChR/Ghost-Downloader-3). This checkout contains the desktop app, feature packs, and browser extension.
 
 | Platform | Required Version | Architectures |
 |:--|:--|:--|
@@ -83,11 +69,7 @@ https://github.com/user-attachments/assets/d97dc8c9-f320-4645-8dcd-0d9dc4cf2eab
 <!-- COMMAND LINE -->
 ## Translation
 
-We translate Ghost Downloader on [Crowdin](https://gdi18n.xychr.com). Do not send pull requests that change translation files.
-
-- Your language is not on Crowdin? Request it in [Discussions](https://github.com/XiaoYouChR/Ghost-Downloader-3/discussions/categories/翻译-translations).
-- The source text is Simplified Chinese. [@i0ntempest](https://github.com/i0ntempest) reviews the English translation by hand. To see it, open the **Other Languages** panel in the Crowdin editor.
-- A new language goes into the app when 60% of the desktop text is translated. Text that is not translated shows in English.
+Report translation issues or request languages in [Discussions](https://github.com/Planeshiffhter/supervideodownloader/discussions).
 
 ## Command Line
 
@@ -126,21 +108,31 @@ uv sync --locked
 uv run --no-sync Ghost-Downloader-3.py
 ```
 
+## Browser extension
+
+Run the following from the repository root with Node.js 24.
+
+```sh
+cd browser_extension/app
+npm ci
+npm run typecheck
+npm run build
+```
+
+For Chromium, choose **Load unpacked** in the browser's extension manager and select
+`browser_extension/chromium`. For Firefox development, open `about:debugging`,
+choose **This Firefox**, and load `browser_extension/firefox/manifest.json` as a temporary add-on.
+The desktop app also bundles the Chromium extension for its guided installation.
+
+See [Dependency audit](DEPENDENCY_AUDIT.md) for the local Qt dependency and optional network services.
+
 <!-- ROADMAP -->
 ## Roadmap
 
 - [ ] Make the plugin API public (Feature Packs system is operational, API stabilizing)
 - [ ] Enhanced task editing, such as binding multiple Sessions to one task
 
-Visit [Open issues](https://github.com/XiaoYouChR/Ghost-Downloader-3/issues) to see all requested features (and known issues).
-
-<!-- SPONSOR -->
-## Sponsor
-
-| Logo | Description |
-|------|---|
-| <a href="https://signpath.org/"><img src="https://signpath.org/assets/favicon-50x50.png" width="50" height="50" alt="SignPath" /></a> | Free code signing provided by [SignPath.io](https://about.signpath.io/), with certificates by [SignPath Foundation](https://signpath.org/) |
-| <a href="https://i0ntempest.com/"><img src="https://pbs.twimg.com/profile_images/1970235828552265728/tCvxOrZY_400x400.jpg" width="50" height="50" alt="i0ntempest" /></a> | Free code signing provided by [i0ntempest.com](https://i0ntempest.com/) |
+Visit [Open issues](https://github.com/Planeshiffhter/supervideodownloader/issues) to see all requested features (and known issues).
 
 <!-- CONTRIBUTING -->
 ## Contributing
@@ -157,7 +149,7 @@ If you have a suggestion, fork the repo and create a pull request. You can also 
 
 Thanks to all contributors who have participated in this project!
 
-[![Contributors](https://contrib.rocks/image?repo=XiaoYouChR/Ghost-Downloader-3)](https://github.com/XiaoYouChR/Ghost-Downloader-3/graphs/contributors)
+[![Contributors](https://contrib.rocks/image?repo=Planeshiffhter/supervideodownloader)](https://github.com/Planeshiffhter/supervideodownloader/graphs/contributors)
 
 ## Translation Contributors
 
@@ -261,14 +253,6 @@ Distributed under the GPL v3.0 License. Open `LICENSE` for more details.
 
 Copyright © 2023-2026 XiaoYouChR.
 
-<!-- CONTACT -->
-## Contact
-
-> [!IMPORTANT]
-> Welcome to join the Ghost Downloader user group: [756042420](https://qm.qq.com/q/gPk6FR1Hby)
-
-* [E-mail](mailto:XiaoYouChR@qq.com) - XiaoYouChR@qq.com
-
 <!-- ACKNOWLEDGMENTS -->
 ## References
 
@@ -276,12 +260,12 @@ Copyright © 2023-2026 XiaoYouChR.
 * [cat-catch](https://github.com/xifangczy/cat-catch) Browser Resource Sniffing Extension
 * [desktop-notifier](https://github.com/samschott/desktop-notifier) Python library for cross-platform desktop notifications
 * [FFmpeg](https://ffmpeg.org/) A complete, cross-platform solution to record, convert and stream audio and video
-* [Kelpie](https://github.com/XiaoYouChR/Kelpie) The eD2k download engine behind Ghost Downloader's eD2k support
+* [Kelpie](https://github.com/XiaoYouChR/Kelpie) The eD2k download engine behind Super Video Downloader's eD2k support
 * [libtorrent](https://github.com/arvidn/libtorrent) An efficient feature complete C++ bittorrent implementation
 * [loguru](https://github.com/Delgan/loguru) A library which aims to bring enjoyable logging in Python
 * [m3u8](https://github.com/globocom/m3u8) Python m3u8 parser
 * [mpegdash](https://github.com/sangoma/mpegdash) MPEG-DASH MPD parser
-* [N_m3u8DL-RE](https://github.com/nilaoda/N_m3u8DL-RE) Cross-platform DASH/HLS/MSS download tool powering Ghost Downloader's M3U8 support
+* [N_m3u8DL-RE](https://github.com/nilaoda/N_m3u8DL-RE) Cross-platform DASH/HLS/MSS download tool powering Super Video Downloader's M3U8 support
 * [Nuitka](https://github.com/Nuitka/Nuitka) The Python compiler
 * [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) Powerful, extensible, and elegant Fluent Design-style widget library
 * [PySide6](https://github.com/PySide/pyside-setup) The official Python module
@@ -296,26 +280,14 @@ Copyright © 2023-2026 XiaoYouChR.
 * [@zhiyiYo](https://github.com/zhiyiYo/) is amazing and provided a lot of help for this project.
 * [@空糖_SuGar](https://github.com/SuGar0218/) designed the project banner (the current version is a 3D remake based on the original design).
 
-## Star History
-
-<a href="https://www.star-history.com/?repos=XiaoYouChR%2FGhost-Downloader-3&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=XiaoYouChR/Ghost-Downloader-3&type=date&theme=dark&legend=top-left&sealed_token=LFoHRo2s05TZoUPnYwYLjvXVdryi_dHus9oWAnLyuW3tytG-ZJ3cYCralCBqELLNt2yNjh53BVMVdHK2tiwQo9xJZIEIFC46B1sQc8ltFG3qOPVdV1Q2mTLijg4hnxQVSKGKGEgHEV8nrIHdcup8Y2wegyyuFkhoJfA2k9ZDaYorFXAOt-t57jGPBSTk" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=XiaoYouChR/Ghost-Downloader-3&type=date&legend=top-left&sealed_token=LFoHRo2s05TZoUPnYwYLjvXVdryi_dHus9oWAnLyuW3tytG-ZJ3cYCralCBqELLNt2yNjh53BVMVdHK2tiwQo9xJZIEIFC46B1sQc8ltFG3qOPVdV1Q2mTLijg4hnxQVSKGKGEgHEV8nrIHdcup8Y2wegyyuFkhoJfA2k9ZDaYorFXAOt-t57jGPBSTk" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=XiaoYouChR/Ghost-Downloader-3&type=date&legend=top-left&sealed_token=LFoHRo2s05TZoUPnYwYLjvXVdryi_dHus9oWAnLyuW3tytG-ZJ3cYCralCBqELLNt2yNjh53BVMVdHK2tiwQo9xJZIEIFC46B1sQc8ltFG3qOPVdV1Q2mTLijg4hnxQVSKGKGEgHEV8nrIHdcup8Y2wegyyuFkhoJfA2k9ZDaYorFXAOt-t57jGPBSTk" />
- </picture>
-</a>
-
 <!-- MARKDOWN LINKS & IMAGES -->
 <!-- https://www.markdownguide.org/basic-syntax/#reference-style-links -->
-[forks-shield]: https://img.shields.io/github/forks/XiaoYouChR/Ghost-Downloader-3.svg?style=for-the-badge
-[forks-url]: https://github.com/XiaoYouChR/Ghost-Downloader-3/network/members
-[stars-shield]: https://img.shields.io/github/stars/XiaoYouChR/Ghost-Downloader-3.svg?style=for-the-badge
-[stars-url]: https://github.com/XiaoYouChR/Ghost-Downloader-3/stargazers
-[issues-shield]: https://img.shields.io/github/issues/XiaoYouChR/Ghost-Downloader-3.svg?style=for-the-badge
-[issues-url]: https://github.com/XiaoYouChR/Ghost-Downloader-3/issues
-[release-shield]: https://img.shields.io/github/v/release/XiaoYouChR/Ghost-Downloader-3?style=for-the-badge
-[release-url]: https://github.com/XiaoYouChR/Ghost-Downloader-3/releases/latest
-[downloads-shield]: https://img.shields.io/github/downloads/XiaoYouChR/Ghost-Downloader-3/total?style=for-the-badge
-[atomgit-downloads-shield]: https://img.shields.io/badge/dynamic/xml?style=for-the-badge&label=AtomGit%20Downloads&color=red&url=https%3A%2F%2Fgitcode.com%2FXiaoYouChR%2FGhost-Downloader-3%2Fdownload%2Fbadge.svg&query=string%28%2F%2F*%5Blocal-name%28%29%3D%22span%22%20and%20contains%28%40class%2C%22download-num%22%29%5D%29
-[atomgit-downloads-url]: https://gitcode.com/XiaoYouChR/Ghost-Downloader-3/releases
+[forks-shield]: https://img.shields.io/github/forks/Planeshiffhter/supervideodownloader.svg?style=for-the-badge
+[forks-url]: https://github.com/Planeshiffhter/supervideodownloader/network/members
+[stars-shield]: https://img.shields.io/github/stars/Planeshiffhter/supervideodownloader.svg?style=for-the-badge
+[stars-url]: https://github.com/Planeshiffhter/supervideodownloader/stargazers
+[issues-shield]: https://img.shields.io/github/issues/Planeshiffhter/supervideodownloader.svg?style=for-the-badge
+[issues-url]: https://github.com/Planeshiffhter/supervideodownloader/issues
+[release-shield]: https://img.shields.io/github/v/release/Planeshiffhter/supervideodownloader?style=for-the-badge
+[release-url]: https://github.com/Planeshiffhter/supervideodownloader/releases/latest
+[downloads-shield]: https://img.shields.io/github/downloads/Planeshiffhter/supervideodownloader/total?style=for-the-badge

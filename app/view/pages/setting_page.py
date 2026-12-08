@@ -18,8 +18,7 @@ from app.i18n import toLanguageText, toLocalizedError
 from app.models.task import toTaskError
 from app.services.port_listener import ListenStatus
 from app.config.constants import (
-    AUTHOR, AUTHOR_URL, CHROME_WEBSTORE_URL, EDGE_ADDONS_URL,
-    FEEDBACK_URL, FIREFOX_ADDONS_URL, VERSION, YEAR,
+    APP_NAME, EXTENSION_URL, FEEDBACK_URL, PROJECT_URL, VERSION,
 )
 from app.view.components.category_settings import CategoryRulesCard
 from app.view.components.setting_card_group import (
@@ -162,20 +161,10 @@ class SettingPage(QWidget):
             before=self.chromiumInstallCard.button, spacing=16,
         )
 
-        self.storeInstallCard = HyperlinkCard(
-            FIREFOX_ADDONS_URL, self.tr("Firefox 商店"), FluentIcon.GLOBE,
-            self.tr("从商店安装扩展"),
-            self.tr("商店版扩展需等待审核后才能获得更新"),
+        self.extensionProjectCard = HyperlinkCard(
+            EXTENSION_URL, "GitHub", FluentIcon.GLOBE,
+            self.tr("浏览器扩展"),
         )
-        edgeBtn = HyperlinkButton(self.storeInstallCard)
-        edgeBtn.setText(self.tr("Edge 商店"))
-        edgeBtn.setUrl(EDGE_ADDONS_URL)
-        addCardWidget(self.storeInstallCard, edgeBtn, before=self.storeInstallCard.linkButton, spacing=16)
-
-        chromeBtn = HyperlinkButton(self.storeInstallCard)
-        chromeBtn.setText(self.tr("Chrome 商店"))
-        chromeBtn.setUrl(CHROME_WEBSTORE_URL)
-        addCardWidget(self.storeInstallCard, chromeBtn, before=edgeBtn, spacing=16)
 
         self.browserPairTokenCard = PrimaryPushSettingCard(
             self.tr("复制令牌"), FluentIcon.COPY, self.tr("配对令牌"),
@@ -212,7 +201,7 @@ class SettingPage(QWidget):
                               self.tr("自动接管浏览器下载时先进入草稿，方便您调整下载路径和文件名"),
                               cfg.shouldDraftTakenDownload),
             self.chromiumInstallCard,
-            self.storeInstallCard,
+            self.extensionProjectCard,
             self.browserPairTokenCard,
             self.browserAutoPortCard,
             self.browserPortCard,
@@ -297,7 +286,7 @@ class SettingPage(QWidget):
 
         self.autoRunCard = SwitchSettingCard(
             FluentIcon.VPN, self.tr("开机启动"),
-            self.tr("在系统启动时静默运行 Ghost Downloader"),
+            self.tr("在系统启动时静默运行 Super Video Downloader"),
             cfg.shouldRunAtLogin,
         )
         from app.config.paths import APP_DATA_DIR, isPortable
@@ -366,7 +355,7 @@ class SettingPage(QWidget):
         self.feedbackCard = PrimaryPushSettingCard(
             self.tr("提供反馈"), FluentIcon.FEEDBACK,
             self.tr("提供反馈"),
-            self.tr("通过提供反馈来帮助我们改进 Ghost Downloader，也可查看日志排查问题"),
+            self.tr("通过提供反馈来帮助我们改进 Super Video Downloader，也可查看日志排查问题"),
         )
         self.openLogButton = PushButton(self.tr("查看日志"), self.feedbackCard)
         addCardWidget(self.feedbackCard, self.openLogButton, spacing=8)
@@ -377,7 +366,7 @@ class SettingPage(QWidget):
         )
         self.aboutCard = PrimaryPushSettingCard(
             self.tr("检查更新"), FluentIcon.INFO, self.tr("关于"),
-            f"© Copyright {YEAR}, {AUTHOR}. Version {VERSION}",
+            f"{APP_NAME} {VERSION}",
         )
 
         self.aboutGroup.addSettingCards([
@@ -387,8 +376,7 @@ class SettingPage(QWidget):
             self.aboutCard,
             self.packInfoCard,
             self.feedbackCard,
-            HyperlinkCard(AUTHOR_URL, self.tr("打开作者的个人空间"), FluentIcon.PROJECTOR,
-                          self.tr("了解作者"), self.tr("发现更多 {} 的作品").format(AUTHOR)),
+            HyperlinkCard(PROJECT_URL, "GitHub", FluentIcon.PROJECTOR, APP_NAME),
         ])
 
     def _initLayout(self) -> None:

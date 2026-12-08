@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO="XiaoYouChR/Ghost-Downloader-3"
+REPO="Planeshiffhter/supervideodownloader"
 DESKTOP_ID="com.xychr.ghostdownloader"
 ICON_NAME="ghost-downloader"
 APP_BIN="Ghost-Downloader-3.bin"
@@ -9,8 +9,6 @@ ICON_REL="logo.png"
 
 GITHUB_RAW="https://raw.githubusercontent.com/${REPO}/main"
 GITHUB_DL="https://github.com/${REPO}/releases/download"
-GITCODE_RAW="https://cnb.cool/${REPO}/-/git/raw/main"
-GITCODE_DL="https://gitcode.com/${REPO}/releases/download"
 
 # Only these two paths stay global so trap cleanup can delete them.
 WORK_DIR=""
@@ -136,10 +134,9 @@ refreshDesktopCaches() {
 }
 
 runInstall() {
-    sourceMode="$1"
-    appDir="$2"
-    dataHome="$3"
-    binDir="$4"
+    appDir="$1"
+    dataHome="$2"
+    binDir="$3"
 
     [ "$(uname -s)" = "Linux" ] || die "this installer only supports Linux"
     case "$(uname -m)" in
@@ -158,31 +155,7 @@ runInstall() {
     versionsFile="$WORK_DIR/versions.json"
 
     printf 'Fetching version metadata (%s)...\n' "$platformKey"
-    if [ "$sourceMode" = "gitcode" ]; then
-        rawBase="$GITCODE_RAW"
-        fallbackRawBase=""
-        dlBase="$GITCODE_DL"
-        fallbackDlBase=""
-        fetchFile "${rawBase}/versions.json" "$versionsFile" 10 15 || die "failed to fetch versions.json"
-    elif [ "$sourceMode" = "github" ]; then
-        rawBase="$GITHUB_RAW"
-        fallbackRawBase=""
-        dlBase="$GITHUB_DL"
-        fallbackDlBase=""
-        fetchFile "${rawBase}/versions.json" "$versionsFile" 10 15 || die "failed to fetch versions.json"
-    elif fetchFile "${GITHUB_RAW}/versions.json" "$versionsFile" 5 15 2>/dev/null; then
-        rawBase="$GITHUB_RAW"
-        fallbackRawBase="$GITCODE_RAW"
-        dlBase="$GITHUB_DL"
-        fallbackDlBase="$GITCODE_DL"
-    elif fetchFile "${GITCODE_RAW}/versions.json" "$versionsFile" 10 15; then
-        rawBase="$GITCODE_RAW"
-        fallbackRawBase="$GITHUB_RAW"
-        dlBase="$GITCODE_DL"
-        fallbackDlBase="$GITHUB_DL"
-    else
-        die "failed to fetch versions.json"
-    fi
+    fetchFile "${GITHUB_RAW}/versions.json" "$versionsFile" 10 15 || die "failed to fetch versions.json"
 
     IFS='|' read -r version assetFile expectedSha <<EOF
 $(parseRelease "$versionsFile" "$platformKey")
@@ -198,15 +171,9 @@ EOF
     esac
 
     archiveFile="$WORK_DIR/$assetFile"
-    printf 'Downloading Ghost Downloader v%s (%s)...\n' "$version" "$assetFile"
-    if ! fetchFile "${dlBase}/v${version}/${assetFile}" "$archiveFile" 30; then
-        if [ -n "$fallbackDlBase" ]; then
-            fetchFile "${fallbackDlBase}/v${version}/${assetFile}" "$archiveFile" 30 \
-                || die "failed to download ${assetFile}"
-        else
-            die "failed to download ${assetFile}"
-        fi
-    fi
+    printf 'Downloading Super Video Downloader v%s (%s)...\n' "$version" "$assetFile"
+    fetchFile "${GITHUB_DL}/v${version}/${assetFile}" "$archiveFile" 30 \
+        || die "failed to download ${assetFile}"
 
     actualSha=$(toSha256 "$archiveFile")
     [ "$actualSha" = "$expectedSha" ] || die "sha256 mismatch (expected ${expectedSha}, got ${actualSha})"
@@ -227,8 +194,7 @@ EOF
     else
         # Fetch logo.png from the repository when the archive does not include it.
         iconTmp="$WORK_DIR/${ICON_NAME}.png"
-        if fetchFile "${rawBase}/app/assets/logo.png" "$iconTmp" 10 15 2>/dev/null \
-            || { [ -n "$fallbackRawBase" ] && fetchFile "${fallbackRawBase}/app/assets/logo.png" "$iconTmp" 10 15 2>/dev/null; }; then
+        if fetchFile "${GITHUB_RAW}/app/assets/logo.png" "$iconTmp" 10 15 2>/dev/null; then
             cp -f "$iconTmp" "$iconDir/${ICON_NAME}.png"
         fi
     fi
@@ -236,7 +202,7 @@ EOF
     {
         printf '[Desktop Entry]\n'
         printf 'Type=Application\n'
-        printf 'Name=Ghost Downloader\n'
+        printf 'Name=Super Video Downloader\n'
         printf 'Comment=The only downloader you need\n'
         printf 'Exec="%s/%s" %%U\n' "$appDir" "$APP_BIN"
         printf 'Icon=%s\n' "$ICON_NAME"
@@ -249,7 +215,7 @@ EOF
         *":${binDir}:"*) ;;
         *) printf 'Note: %s is not in PATH. Add it to your shell profile to use ghost-downloader / ghd.\n' "$binDir" >&2 ;;
     esac
-    printf 'Ghost Downloader v%s installed.\n' "$version"
+    printf 'Super Video Downloader v%s installed.\n' "$version"
 }
 
 runUninstall() {
@@ -295,14 +261,14 @@ runUninstall() {
             rm -rf "$entry"
         done
         refreshDesktopCaches "$dataHome"
-        printf 'Ghost Downloader uninstalled. Portable Folder preserved in %s/GhostDownloader.\n' "$appDir"
+        printf 'Super Video Downloader uninstalled. Portable Folder preserved in %s/GhostDownloader.\n' "$appDir"
         return 0
     fi
 
     rm -rf "$appDir"
     refreshDesktopCaches "$dataHome"
 
-    printf 'Ghost Downloader uninstalled. Data Folder preserved in %s/GhostDownloader.\n' "$dataHome"
+    printf 'Super Video Downloader uninstalled. Data Folder preserved in %s/GhostDownloader.\n' "$dataHome"
 }
 
 main() {
@@ -311,7 +277,6 @@ main() {
     trap 'trap - EXIT; cleanup; exit 143' TERM
 
     action="install"
-    sourceMode="auto"
     appDir=""
 
     while [ "$#" -gt 0 ]; do
@@ -319,7 +284,7 @@ main() {
             --source)
                 [ "$#" -ge 2 ] || die "--source requires a value"
                 case "$2" in
-                    auto|github|gitcode) sourceMode="$2" ;;
+                    auto|github) ;;
                     *) die "unknown source: $2" ;;
                 esac
                 shift 2
@@ -335,7 +300,7 @@ main() {
                 ;;
             --help|-h)
                 cat <<'EOF'
-Usage: install.sh [--source auto|github|gitcode] [--dir <path>] [--uninstall] [--help]
+Usage: install.sh [--source auto|github] [--dir <path>] [--uninstall] [--help]
 EOF
                 exit 0
                 ;;
@@ -371,7 +336,7 @@ EOF
     if [ "$action" = "uninstall" ]; then
         runUninstall "$appDir" "$dataHome" "$configHome" "$binDir"
     else
-        runInstall "$sourceMode" "$appDir" "$dataHome" "$binDir"
+        runInstall "$appDir" "$dataHome" "$binDir"
     fi
 }
 

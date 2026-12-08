@@ -106,7 +106,7 @@ def _registerUrlSchemeWindows(scheme: str) -> None:
     regRoot = rf"Software\Classes\{scheme}"
     command = f'"{EXECUTABLE_PATH}" "%1"'
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, regRoot) as key:
-        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, f"Ghost Downloader URL ({scheme})")
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, f"Super Video Downloader URL ({scheme})")
         winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"{regRoot}\shell\open\command") as key:
         winreg.SetValueEx(key, "", 0, winreg.REG_SZ, command)
@@ -181,7 +181,7 @@ def saveMimeTypes(mimes: set[str]) -> None:
     desktopText = (
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=Ghost Downloader\n"
+        "Name=Super Video Downloader\n"
         "Comment=The only downloader you need\n"
         f'Exec="{EXECUTABLE_PATH}" %U\n'
         "Icon=ghost-downloader\n"
