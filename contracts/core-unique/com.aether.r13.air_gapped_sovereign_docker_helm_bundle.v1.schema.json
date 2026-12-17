@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.internal/contracts/core-unique/com.aether.r13.air_gapped_sovereign_docker_helm_bundle.v1.schema.json",
+  "title": "AirGappedSovereignDockerHelmBundleEvent",
+  "description": "Core-Unique (internal.core.v1) CloudEvent contract for R13-F31 Air-Gapped Sovereign Docker/Helm Bundle reconciliation, verification, and rollback.",
+  "x-aether-contract": {
+    "feature_id": "R13-F31",
+    "owner": "R13",
+    "ownership_mode": "CANONICAL-OWNER",
+    "tier": "Core-Unique",
+    "contract_version": "internal.core.v1",
+    "dependencies": ["R38"],
+    "ses_controls": ["SES-1", "SES-2", "SES-3", "SES-5"],
+    "sqlite_entity": "supervideodownloader_deployment_release_meta_f31",
+    "endpoint": "/api/v2/supervideodownloader/air-gapped-sovereign-docker-helm-bundle"
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "datacontenttype",
+    "time",
+    "subject",
+    "tenantid",
+    "correlationid",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string",
+      "const": "/supervideodownloader/r13-f31/air-gapped-sovereign-docker-helm-bundle"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.air_gapped_sovereign_docker_helm_bundle.v1"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "minLength": 20
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "release_id",
+        "tenant_id",
+        "release_name",
+        "namespace",
+        "chart_version",
+        "revision",
+        "action",
+        "status",
+        "air_gapped",
+        "default_deny_egress",
+        "oci_images",
+        "sbom_verified",
+        "sbom_sha256",
+        "bundle_checksum",
+        "drift_detected",
+        "drift_fields",
+        "degraded_fallback_used",
+        "reconciliation_duration_ms",
+        "audit_checksum"
+      ],
+      "properties": {
+        "release_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "release_name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+        },
+        "chart_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "type": "string",
+          "enum": ["deploy", "reconcile", "verify", "rollback"]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "reconciled",
+            "drifted",
+            "rolled_back",
+            "degraded_offline",
+            "failed"
+          ]
+        },
+        "air_gapped": {
+          "type": "boolean"
+        },
+        "default_deny_egress": {
+          "type": "boolean"
+        },
+        "oci_images": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "repository", "digest", "pinned_ref", "verified"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "repository": {
+                "type": "string",
+                "minLength": 1
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^sha256:[a-f0-9]{64}$"
+              },
+              "pinned_ref": {
+                "type": "string",
+                "pattern": "^[^:@\\s]+(?::[0-9]+)?(?:/[^:@\\s]+)*@sha256:[a-f0-9]{64}$"
+              },
+              "verified": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "sbom_verified": {
+          "type": "boolean"
+        },
+        "sbom_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "bundle_checksum": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "drift_detected": {
+          "type": "boolean"
+        },
+        "drift_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "reconciliation_duration_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    }
+  }
+}
