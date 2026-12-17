@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.dev/contracts/own-20/com.aether.r13.typed_mcp_server_tool_schema_contract.v1.schema.json",
+  "title": "OWN-20 Typed MCP Server & Tool-Schema Contract CloudEvent (v1)",
+  "description": "CloudEvent payload schema for R13-F12 (Owner R38, OWN-20 contracts.mcp.gateway.v1) typed MCP tool invocations, HITL approval transitions, and degraded fallback responses.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenant_id",
+    "correlation_id",
+    "audit_checksum",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/typed-mcp-server-tool-schema-contract"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.typed_mcp_server_tool_schema_contract.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "minLength": 20
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "audit_checksum": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "invocation_id",
+        "tenant_id",
+        "tool_name",
+        "principal",
+        "status",
+        "requires_approval",
+        "arguments",
+        "degraded_fallback_used",
+        "policy_overhead_ms",
+        "zed_token",
+        "audit_checksum"
+      ],
+      "properties": {
+        "invocation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tool_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9_.-]*$"
+        },
+        "principal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "PENDING_APPROVAL",
+            "APPROVED",
+            "REJECTED",
+            "EXECUTED",
+            "DEGRADED_FALLBACK",
+            "FAILED"
+          ]
+        },
+        "requires_approval": {
+          "type": "boolean"
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "result": {
+          "type": ["object", "null"]
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "policy_overhead_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "zed_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "approval_actor": {
+          "type": ["string", "null"]
+        },
+        "approval_reason": {
+          "type": ["string", "null"]
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "audit_trail": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "actor",
+              "action",
+              "from_status",
+              "to_status",
+              "reason",
+              "timestamp",
+              "prev_checksum",
+              "audit_checksum"
+            ],
+            "properties": {
+              "actor": { "type": "string", "minLength": 1 },
+              "action": { "type": "string", "minLength": 1 },
+              "from_status": { "type": "string" },
+              "to_status": { "type": "string" },
+              "reason": { "type": "string" },
+              "timestamp": { "type": "string", "minLength": 20 },
+              "prev_checksum": { "type": "string" },
+              "audit_checksum": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+            }
+          }
+        },
+        "error": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "OWN20_PROVIDER_UNAVAILABLE"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "details": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}
