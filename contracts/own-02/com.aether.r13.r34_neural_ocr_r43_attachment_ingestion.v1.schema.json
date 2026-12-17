@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.aether.internal/own-02/com.aether.r13.r34_neural_ocr_r43_attachment_ingestion.v1.schema.json",
+  "title": "R34 Neural OCR & R43 Attachment Ingestion CloudEvent v1",
+  "description": "OWN-02 contracts.pdf.ops.http.v1 CloudEvent schema for feature R13-F30 (supervideodownloader R34 Neural OCR & R43 Attachment Ingestion).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "type",
+    "source",
+    "id",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenant_id",
+    "correlation_id",
+    "contract",
+    "owner",
+    "owner_domain",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r34_neural_ocr_r43_attachment_ingestion.v1"
+    },
+    "source": {
+      "type": "string",
+      "const": "/supervideodownloader/ingest/ocr/r34-r43"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "contract": {
+      "type": "string",
+      "const": "contracts.pdf.ops.http.v1"
+    },
+    "owner": {
+      "type": "string",
+      "const": "R34"
+    },
+    "owner_domain": {
+      "type": "string",
+      "const": "OWN-02"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feature_id",
+        "job_id",
+        "tenant_id",
+        "idempotency_key",
+        "status",
+        "selected_tier",
+        "confidence_score",
+        "escalated",
+        "degraded_fallback_used",
+        "latency_ms",
+        "attachment",
+        "pages",
+        "audit_checksum",
+        "error"
+      ],
+      "properties": {
+        "feature_id": {
+          "type": "string",
+          "const": "R13-F30"
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "degraded", "failed"]
+        },
+        "selected_tier": {
+          "type": "string",
+          "enum": [
+            "tesseract_cpu",
+            "surya_paddle",
+            "minicpm_v",
+            "local_cpu_fallback"
+          ]
+        },
+        "confidence_score": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "escalated": {
+          "type": "boolean"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "latency_ms": {
+          "type": "number",
+          "minimum": 0.0
+        },
+        "attachment": {
+          "$ref": "#/$defs/AttachmentMetadata"
+        },
+        "pages": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/PageOcrResult"
+          }
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "error": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/StructuredErrorEnvelope" }
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "AttachmentMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["filename", "mime_type", "size_bytes", "sha256", "source_url"],
+      "properties": {
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "mime_type": {
+          "type": "string",
+          "enum": [
+            "application/pdf",
+            "image/png",
+            "image/jpeg",
+            "image/tiff",
+            "image/webp",
+            "text/plain",
+            "text/csv"
+          ]
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "source_url": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "NormalizedBBox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x0", "y0", "x1", "y1"],
+      "properties": {
+        "x0": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "y0": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "x1": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "y1": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      }
+    },
+    "WordBox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "confidence", "bbox"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1 },
+        "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "bbox": { "$ref": "#/$defs/NormalizedBBox" }
+      }
+    },
+    "PageOcrResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "page_number",
+        "tier_used",
+        "confidence",
+        "latency_ms",
+        "text",
+        "words",
+        "tables_markdown"
+      ],
+      "properties": {
+        "page_number": { "type": "integer", "minimum": 1 },
+        "tier_used": {
+          "type": "string",
+          "enum": [
+            "tesseract_cpu",
+            "surya_paddle",
+            "minicpm_v",
+            "local_cpu_fallback"
+          ]
+        },
+        "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "latency_ms": { "type": "number", "minimum": 0.0 },
+        "text": { "type": "string" },
+        "words": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/WordBox" }
+        },
+        "tables_markdown": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "StructuredErrorEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "retryable",
+        "degraded_fallback_used",
+        "correlation_id",
+        "details"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "const": "OWN02_PROVIDER_UNAVAILABLE"
+        },
+        "retryable": { "type": "boolean" },
+        "degraded_fallback_used": { "type": "boolean" },
+        "correlation_id": { "type": "string", "minLength": 1 },
+        "details": { "type": "object" }
+      }
+    }
+  }
+}
