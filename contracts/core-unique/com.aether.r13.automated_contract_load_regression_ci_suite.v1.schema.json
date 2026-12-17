@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.aether.internal/core-unique/com.aether.r13.automated_contract_load_regression_ci_suite.v1.schema.json",
+  "title": "Automated Contract, Load & Regression CI Suite CloudEvent v1",
+  "description": "Core-Unique (internal.core.v1) CANONICAL-OWNER R13-F15 CloudEvent schema emitted for supervideodownloader CI quality snapshots.",
+  "x-aether-contract": {
+    "feature_id": "R13-F15",
+    "owner": "R13",
+    "ownership_model": "CANONICAL-OWNER",
+    "tier": "Core-Unique",
+    "contract_version": "internal.core.v1",
+    "ses_profile": "SES-5"
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenantid",
+    "correlationid",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/automated-contract-load-regression-ci-suite"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.automated_contract_load_regression_ci_suite.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "tenant_id",
+        "suite_name",
+        "status",
+        "audit_checksum",
+        "degraded_fallback_used",
+        "duration_ms",
+        "hermetic_fixture",
+        "idor_fuzz",
+        "schema_drift",
+        "load_gate",
+        "created_at"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "suite_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": ["passed", "failed", "degraded_passed", "degraded_failed"]
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "duration_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "hermetic_fixture": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tables_seeded",
+            "files_created",
+            "teardown_verified",
+            "duration_ms"
+          ],
+          "properties": {
+            "tables_seeded": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "files_created": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "teardown_verified": {
+              "type": "boolean"
+            },
+            "duration_ms": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "idor_fuzz": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "seed",
+            "total_probes",
+            "passed_probes",
+            "failed_probes",
+            "denial_rate",
+            "existence_leak_count",
+            "passed"
+          ],
+          "properties": {
+            "seed": {
+              "type": "integer"
+            },
+            "total_probes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "passed_probes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "failed_probes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "denial_rate": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "existence_leak_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "passed": {
+              "type": "boolean"
+            }
+          }
+        },
+        "schema_drift": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "breaking_count",
+            "non_breaking_count",
+            "passed"
+          ],
+          "properties": {
+            "breaking_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "non_breaking_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "passed": {
+              "type": "boolean"
+            }
+          }
+        },
+        "load_gate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sample_count",
+            "p50_ms",
+            "p95_ms",
+            "p99_ms",
+            "throughput_rps",
+            "error_rate",
+            "passed"
+          ],
+          "properties": {
+            "sample_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "p50_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "p95_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "p99_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "throughput_rps": {
+              "type": "number",
+              "minimum": 0
+            },
+            "error_rate": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "passed": {
+              "type": "boolean"
+            }
+          }
+        },
+        "error_envelope": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            }
+          }
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}
