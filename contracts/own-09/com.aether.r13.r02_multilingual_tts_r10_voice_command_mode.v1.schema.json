@@ -1,0 +1,308 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.aether.dev/own-09/com.aether.r13.r02_multilingual_tts_r10_voice_command_mode.v1.schema.json",
+  "title": "R13-F29 R02 Multilingual TTS & R10 Voice Command Mode CloudEvent v1",
+  "description": "OWN-09 contract schema (contracts.audio.tts.http.v1) for supervideodownloader R13-F29 multilingual TTS streaming, Silero-compatible VAD endpointing, and R10 voice command mode.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "type",
+    "source",
+    "id",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenantid",
+    "correlationid",
+    "contract",
+    "owner",
+    "ownership_domain",
+    "feature_id",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r02_multilingual_tts_r10_voice_command_mode.v1"
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/r02-multilingual-tts-r10-voice-command-mode"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "contract": {
+      "type": "string",
+      "const": "contracts.audio.tts.http.v1"
+    },
+    "owner": {
+      "type": "string",
+      "const": "R02"
+    },
+    "ownership_domain": {
+      "type": "string",
+      "const": "OWN-09"
+    },
+    "feature_id": {
+      "type": "string",
+      "const": "R13-F29"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "tenant_id",
+        "idempotency_key",
+        "mode",
+        "language",
+        "status",
+        "ttfa_ms",
+        "degraded_fallback_used",
+        "audit_checksum"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["tts", "voice_command", "vad_endpoint", "hybrid"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["en", "hi", "bn", "es", "fr", "zh", "ar"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "degraded_completed", "failed"]
+        },
+        "ttfa_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "tts_summary": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "sample_rate",
+            "encoding",
+            "chunk_count",
+            "total_bytes",
+            "total_duration_ms",
+            "ttfa_ms",
+            "provider"
+          ],
+          "properties": {
+            "sample_rate": {
+              "type": "integer",
+              "minimum": 8000
+            },
+            "encoding": {
+              "type": "string",
+              "enum": ["pcm16", "wav", "opus"]
+            },
+            "chunk_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total_duration_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "ttfa_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "chunks_b64": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "vad_result": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "total_frames",
+            "speech_frames",
+            "silence_frames",
+            "speech_ratio",
+            "endpoint_detected",
+            "hangover_ms",
+            "peak_rms",
+            "mean_zcr"
+          ],
+          "properties": {
+            "total_frames": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "speech_frames": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "silence_frames": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "speech_ratio": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "speech_start_ms": {
+              "type": ["integer", "null"],
+              "minimum": 0
+            },
+            "speech_end_ms": {
+              "type": ["integer", "null"],
+              "minimum": 0
+            },
+            "endpoint_detected": {
+              "type": "boolean"
+            },
+            "hangover_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "peak_rms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "mean_zcr": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "voice_command": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "language",
+            "confidence",
+            "raw_text",
+            "source"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": ["pause", "resume", "status", "add_url", "cancel", "unknown"]
+            },
+            "language": {
+              "type": "string",
+              "enum": ["en", "hi", "bn", "es", "fr", "zh", "ar"]
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "raw_text": {
+              "type": "string"
+            },
+            "extracted_url": {
+              "type": ["string", "null"]
+            },
+            "target_id": {
+              "type": ["string", "null"]
+            },
+            "matched_keyword": {
+              "type": ["string", "null"]
+            },
+            "source": {
+              "type": "string",
+              "enum": ["upstream_r10", "local_rule_fallback"]
+            }
+          }
+        },
+        "error": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "OWN09_PROVIDER_UNAVAILABLE"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "details": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}
