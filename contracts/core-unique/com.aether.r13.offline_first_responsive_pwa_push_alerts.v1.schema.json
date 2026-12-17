@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.internal/contracts/core-unique/com.aether.r13.offline_first_responsive_pwa_push_alerts.v1.schema.json",
+  "title": "R13-F34 Offline-First Responsive PWA & Push Alerts CloudEvent (v1)",
+  "description": "Canonical Core-Unique CloudEvent contract for supervideodownloader Offline-First Responsive PWA & Push Alerts (Feature R13-F34, Owner R13, internal.core.v1).",
+  "x-aether-contract": {
+    "feature_id": "R13-F34",
+    "owner": "R13",
+    "classification": "CANONICAL-OWNER",
+    "tier": "Core-Unique",
+    "contract_family": "internal.core.v1",
+    "dependencies": ["R08"],
+    "security_controls": ["SES-1", "SES-2", "SES-3", "SES-5"],
+    "endpoint": "/api/v2/supervideodownloader/offline-first-responsive-pwa-push-alerts",
+    "sqlite_entity": "supervideodownloader_mobile_sync_cursors_f34",
+    "sla": {
+      "lighthouse_pwa_score_min": 95,
+      "fallback_latency_ms_max": 500
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "datacontenttype",
+    "time",
+    "subject",
+    "tenantid",
+    "correlationid",
+    "idempotencykey",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/supervideodownloader/r13/f34/offline-first-responsive-pwa-push-alerts"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.offline_first_responsive_pwa_push_alerts.v1"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "idempotencykey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cursor_id",
+        "tenant_id",
+        "operation",
+        "status",
+        "server_cursor",
+        "applied_count",
+        "conflict_count",
+        "lighthouse_pwa_score",
+        "degraded_fallback_used",
+        "audit_checksum"
+      ],
+      "properties": {
+        "cursor_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "sync_reconcile",
+            "manifest_generate",
+            "push_dispatch",
+            "spool_fallback"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "reconciled",
+            "conflict_resolved",
+            "manifest_ready",
+            "push_dispatched",
+            "queued_fallback",
+            "failed"
+          ]
+        },
+        "storage_engine": {
+          "type": "string",
+          "enum": ["opfs", "indexeddb"]
+        },
+        "server_cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conflict_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lighthouse_pwa_score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "entity_id",
+              "client_seq",
+              "op_type",
+              "reason",
+              "resolution",
+              "winner"
+            ],
+            "properties": {
+              "entity_id": { "type": "string", "minLength": 1 },
+              "client_seq": { "type": "integer", "minimum": 1 },
+              "op_type": { "type": "string", "minLength": 1 },
+              "reason": { "type": "string", "minLength": 1 },
+              "resolution": {
+                "type": "string",
+                "enum": [
+                  "lww_client_wins",
+                  "lww_server_wins",
+                  "tombstone_preserved"
+                ]
+              },
+              "winner": {
+                "type": "string",
+                "enum": ["client", "server"]
+              }
+            }
+          }
+        },
+        "push_receipt": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["endpoint_host", "vapid_subject", "status", "redacted_fields"],
+          "properties": {
+            "endpoint_host": { "type": "string", "minLength": 1 },
+            "vapid_subject": { "type": "string", "minLength": 1 },
+            "status": {
+              "type": "string",
+              "enum": ["delivered", "queued_fallback", "rejected"]
+            },
+            "http_status": { "type": ["integer", "null"] },
+            "spool_id": { "type": ["string", "null"] },
+            "redacted_fields": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
