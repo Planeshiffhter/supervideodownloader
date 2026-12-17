@@ -1,0 +1,728 @@
+openapi: 3.1.0
+info:
+  title: OWN-18 Multi-Stream HTTP/3 QUIC Accelerator RPC Contract
+  version: 1.0.0
+  summary: Frozen Q2-27 download RPC contract for R13-F01 Multi-Stream HTTP/3 QUIC Accelerator.
+  description: >-
+    Production RPC and Server-Sent Events (SSE) contract for `contracts.download.rpc.v1`
+    under platform P8 Aether Edge & Geo Suite (feature R13-F01, owner OWN-18, frozen Q2-27).
+    Supports idempotent job submission, compiled DAG segment inspection, real-time SSE
+    streaming of `com.aether.r13.multi_stream_http_3_quic_accelerator.v1` events, and
+    ingestion of `contracts.email.extract.v1` attachment references.
+  contact:
+    name: OWN-18 Aether Edge & Geo Suite Team
+  x-contract-id: contracts.download.rpc.v1
+  x-contract-freeze: Q2-27
+  x-owner: OWN-18
+  x-platform: P8 Aether Edge & Geo Suite
+  x-feature-id: R13-F01
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local development and test server
+  - url: https://edge.aether.internal
+    description: Production P8 Aether Edge & Geo Suite gateway
+tags:
+  - name: health
+    description: Service liveness and readiness probes
+  - name: accelerator
+    description: Multi-Stream HTTP/3 QUIC Accelerator job lifecycle and SSE streaming
+paths:
+  /healthz:
+    get:
+      operationId: getHealthz
+      summary: Service health check
+      description: Returns liveness status and contract metadata for the OWN-18 accelerator service.
+      tags:
+        - health
+      responses:
+        "200":
+          description: Service is healthy and ready to accept requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/v2/supervideodownloader/multi-stream-http-3-quic-accelerator:
+    post:
+      operationId: submitAcceleratorJob
+      summary: Submit a multi-stream HTTP/3 QUIC accelerator download job
+      description: >-
+        Compiles a multi-stream HTTP/3 QUIC transfer plan (with automatic degraded HTTP/2
+        fallback when QUIC transport or upstream edge providers are unavailable) and creates
+        or replays an idempotent accelerator job.
+      tags:
+        - accelerator
+      parameters:
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XPrincipalId"
+        - $ref: "#/components/parameters/XPrincipalRoles"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/XZedToken"
+        - $ref: "#/components/parameters/XCorrelationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcceleratorRequest"
+      responses:
+        "200":
+          description: Idempotent replay of an existing job matching the supplied Idempotency-Key.
+          headers:
+            X-Correlation-Id:
+              description: Request correlation identifier echoed for distributed tracing.
+              schema:
+                type: string
+            X-Idempotent-Replay:
+              description: Indicates the response was served from the idempotency store.
+              schema:
+                type: string
+                enum:
+                  - "true"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobResponse"
+        "201":
+          description: New accelerator job created and accepted for execution.
+          headers:
+            X-Correlation-Id:
+              description: Request correlation identifier echoed for distributed tracing.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobResponse"
+        "400":
+          description: Malformed request payload or missing required headers.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing or invalid principal authentication context.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Principal lacks required authorization or tenant isolation check failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: Semantic validation failed (for example, invalid DAG graph, checksum, or EmailExtractRef).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Upstream edge/QUIC provider unavailable without viable fallback (`OWN18_PROVIDER_UNAVAILABLE`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              examples:
+                providerUnavailable:
+                  summary: Upstream provider unavailable
+                  value:
+                    code: OWN18_PROVIDER_UNAVAILABLE
+                    message: Upstream QUIC acceleration provider is temporarily unavailable.
+                    retryable: true
+                    degraded_fallback_used: false
+                    correlation_id: corr-r13-f01-503
+                    details:
+                      provider: aether-quic-edge
+                      retry_after_ms: 1500
+  /api/v2/supervideodownloader/multi-stream-http-3-quic-accelerator/{job_id}:
+    get:
+      operationId: getAcceleratorJob
+      summary: Retrieve accelerator job state and compiled plan
+      description: Returns the current status, compiled segment plan, and state transitions for a job.
+      tags:
+        - accelerator
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XPrincipalId"
+        - $ref: "#/components/parameters/XPrincipalRoles"
+        - $ref: "#/components/parameters/XZedToken"
+        - $ref: "#/components/parameters/XCorrelationId"
+      responses:
+        "200":
+          description: Job found and authorized for the requesting tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobResponse"
+        "401":
+          description: Missing or invalid principal authentication context.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Principal is not authorized to read the requested tenant job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Accelerator job does not exist for the requesting tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/v2/supervideodownloader/multi-stream-http-3-quic-accelerator/{job_id}/stream:
+    get:
+      operationId: streamAcceleratorJobEvents
+      summary: Stream real-time accelerator job progress via Server-Sent Events
+      description: >-
+        Opens a `text/event-stream` response emitting ordered SSE frames of event type
+        `com.aether.r13.multi_stream_http_3_quic_accelerator.v1` until the job reaches a
+        terminal state.
+      tags:
+        - accelerator
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/XTenantId"
+        - $ref: "#/components/parameters/XPrincipalId"
+        - $ref: "#/components/parameters/XPrincipalRoles"
+        - $ref: "#/components/parameters/XZedToken"
+        - $ref: "#/components/parameters/XCorrelationId"
+      responses:
+        "200":
+          description: >-
+            Server-Sent Events stream emitting `com.aether.r13.multi_stream_http_3_quic_accelerator.v1`
+            frames.
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/AcceleratorEvent"
+        "401":
+          description: Missing or invalid principal authentication context.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Principal is not authorized to stream the requested tenant job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Accelerator job does not exist for the requesting tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+components:
+  parameters:
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      description: Unique identifier of the accelerator job.
+      schema:
+        type: string
+        minLength: 1
+    XTenantId:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      description: Tenant isolation boundary identifier.
+      schema:
+        type: string
+        minLength: 1
+    XPrincipalId:
+      name: X-Principal-Id
+      in: header
+      required: true
+      description: Authenticated caller principal identifier.
+      schema:
+        type: string
+        minLength: 1
+    XPrincipalRoles:
+      name: X-Principal-Roles
+      in: header
+      required: true
+      description: Comma-separated RBAC roles granted to the calling principal.
+      schema:
+        type: string
+        minLength: 1
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated idempotency key preventing duplicate job execution.
+      schema:
+        type: string
+        minLength: 1
+    XZedToken:
+      name: X-Zed-Token
+      in: header
+      required: false
+      description: Optional SpiceDB/Zanzibar consistency token for authorization checks.
+      schema:
+        type: string
+        minLength: 1
+    XCorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Optional distributed tracing correlation identifier.
+      schema:
+        type: string
+        minLength: 1
+  schemas:
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - service
+        - contract_version
+        - feature_id
+        - owner
+        - platform
+        - timestamp_utc
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - degraded
+        service:
+          type: string
+          minLength: 1
+        contract_version:
+          type: string
+          const: contracts.download.rpc.v1
+        feature_id:
+          type: string
+          const: R13-F01
+        owner:
+          type: string
+          const: OWN-18
+        platform:
+          type: string
+          const: P8 Aether Edge & Geo Suite
+        timestamp_utc:
+          type: string
+          format: date-time
+        checks:
+          type: object
+          additionalProperties:
+            type: string
+    EmailExtractRef:
+      type: object
+      additionalProperties: false
+      description: >-
+        Reference or embedded payload conforming to `contracts.email.extract.v1`
+        (frozen Q2-27) identifying extracted email attachments to accelerate.
+      required:
+        - schema_version
+        - message_id
+        - tenant_id
+        - extracted_at_utc
+        - attachments
+      properties:
+        schema_version:
+          type: string
+          const: contracts.email.extract.v1
+        message_id:
+          type: string
+          minLength: 1
+        tenant_id:
+          type: string
+          minLength: 1
+        extracted_at_utc:
+          type: string
+          format: date-time
+        attachments:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - filename
+              - source_url
+              - content_type
+              - byte_size
+              - expected_checksum
+              - checksum_algorithm
+            properties:
+              filename:
+                type: string
+                minLength: 1
+              source_url:
+                type: string
+                format: uri
+              content_type:
+                type: string
+                minLength: 1
+              byte_size:
+                type: integer
+                minimum: 0
+              expected_checksum:
+                type: string
+                pattern: "^[a-fA-F0-9]{32,128}$"
+              checksum_algorithm:
+                type: string
+                enum:
+                  - sha256
+                  - sha384
+                  - sha512
+                  - blake3
+                  - md5
+    DagNode:
+      type: object
+      additionalProperties: false
+      required:
+        - node_id
+        - operation
+        - depends_on
+      properties:
+        node_id:
+          type: string
+          minLength: 1
+        operation:
+          type: string
+          minLength: 1
+        depends_on:
+          type: array
+          items:
+            type: string
+            minLength: 1
+        params:
+          type: object
+          additionalProperties: true
+        timeout_ms:
+          type: integer
+          minimum: 1
+        retry_budget:
+          type: integer
+          minimum: 0
+    AcceleratorRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - source_url
+        - target_path
+        - max_streams
+      properties:
+        source_url:
+          type: string
+          format: uri
+        target_filename:
+          type: string
+          minLength: 1
+        stream_count:
+          type: integer
+          minimum: 1
+          maximum: 64
+        chunk_size_bytes:
+          type: integer
+          minimum: 65536
+        total_bytes:
+          type: integer
+          minimum: 0
+        transport_preference:
+          type: string
+          enum:
+            - http3_quic
+            - http2_fallback
+            - auto
+          default: http3_quic
+        allow_degraded_fallback:
+          type: boolean
+          default: true
+        expected_checksum:
+          type:
+            - string
+            - "null"
+          pattern: "^[a-fA-F0-9]{32,128}$"
+        checksum_algorithm:
+          type: string
+          enum:
+            - sha256
+            - sha384
+            - sha512
+            - blake3
+            - md5
+          default: sha256
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/DagNode"
+        email_extract_ref:
+          oneOf:
+            - $ref: "#/components/schemas/EmailExtractRef"
+            - type: "null"
+        metadata:
+          type: object
+          additionalProperties: true
+    CompiledSegment:
+      type: object
+      additionalProperties: false
+      required:
+        - segment_id
+        - index
+        - start_byte
+        - end_byte
+        - stream_lane
+      properties:
+        segment_id:
+          type: string
+          minLength: 1
+        index:
+          type: integer
+          minimum: 0
+        byte_start:
+          type: integer
+          minimum: 0
+        byte_end:
+          type: integer
+          minimum: 0
+        stream_index:
+          type: integer
+          minimum: 0
+        expected_checksum:
+          type:
+            - string
+            - "null"
+        checksum_algorithm:
+          type:
+            - string
+            - "null"
+    CompiledPlan:
+      type: object
+      additionalProperties: false
+      required:
+        - plan_id
+        - protocol
+        - total_bytes
+        - stream_count
+        - segments
+        - topological_order
+        - degraded_fallback_used
+        - compiled_at_utc
+      properties:
+        plan_id:
+          type: string
+          minLength: 1
+        protocol:
+          type: string
+          enum:
+            - http3_quic
+            - http2_fallback
+        total_bytes:
+          type: integer
+          minimum: 0
+        stream_count:
+          type: integer
+          minimum: 1
+        segments:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompiledSegment"
+        topological_order:
+          type: array
+          items:
+            type: string
+            minLength: 1
+        degraded_fallback_used:
+          type: boolean
+        compiled_at_utc:
+          type: string
+          format: date-time
+    StateTransition:
+      type: object
+      additionalProperties: false
+      required:
+        - from_state
+        - to_state
+        - reason
+        - timestamp_utc
+        - sequence
+      properties:
+        from_status:
+          type:
+            - string
+            - "null"
+        to_status:
+          type: string
+          minLength: 1
+        reason:
+          type: string
+          minLength: 1
+        timestamp_utc:
+          type: string
+          format: date-time
+        actor_id:
+          type:
+            - string
+            - "null"
+        sequence:
+          type: integer
+          minimum: 0
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      description: Standard [SES-2] structured error envelope for OWN-18 RPC endpoints.
+      required:
+        - code
+        - message
+        - retryable
+        - degraded_fallback_used
+        - correlation_id
+        - details
+      properties:
+        code:
+          type: string
+          minLength: 1
+          description: >-
+            Machine-readable error code, including `OWN18_PROVIDER_UNAVAILABLE`,
+            `OWN18_VALIDATION_ERROR`, `OWN18_UNAUTHORIZED`, `OWN18_FORBIDDEN`,
+            `OWN18_NOT_FOUND`, and `OWN18_BAD_REQUEST`.
+        message:
+          type: string
+          minLength: 1
+        retryable:
+          type: boolean
+        degraded_fallback_used:
+          type: boolean
+        correlation_id:
+          type: string
+          minLength: 1
+        details:
+          type: object
+          additionalProperties: true
+    JobResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - job_id
+        - tenant_id
+        - principal_id
+        - idempotency_key
+        - status
+        - progress_pct
+        - degraded_fallback_used
+        - correlation_id
+        - compiled_plan
+        - transitions
+        - audit_checksum
+        - created_at_utc
+        - updated_at_utc
+      properties:
+        job_id:
+          type: string
+          minLength: 1
+        tenant_id:
+          type: string
+          minLength: 1
+        principal_id:
+          type: string
+          minLength: 1
+        idempotency_key:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          minLength: 1
+        progress_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+        degraded_fallback_used:
+          type: boolean
+        correlation_id:
+          type: string
+          minLength: 1
+        compiled_plan:
+          $ref: "#/components/schemas/CompiledPlan"
+        transitions:
+          type: array
+          items:
+            $ref: "#/components/schemas/StateTransition"
+        audit_checksum:
+          type: string
+          pattern: "^[a-fA-F0-9]{64}$"
+        created_at_utc:
+          type: string
+          format: date-time
+        updated_at_utc:
+          type: string
+          format: date-time
+        error:
+          oneOf:
+            - $ref: "#/components/schemas/ErrorEnvelope"
+            - type: "null"
+    AcceleratorEvent:
+      type: object
+      additionalProperties: false
+      description: >-
+        SSE event payload conforming to
+        `com.aether.r13.multi_stream_http_3_quic_accelerator.v1`.
+      required:
+        - event_id
+        - event_type
+        - schema_version
+        - job_id
+        - tenant_id
+        - status
+        - sequence
+        - audit_checksum
+        - progress_pct
+        - degraded_fallback_used
+        - correlation_id
+        - timestamp_utc
+        - data
+      properties:
+        event_id:
+          type: string
+          minLength: 1
+        event_type:
+          type: string
+          minLength: 1
+          examples:
+            - com.aether.r13.multi_stream_http_3_quic_accelerator.v1
+        schema_version:
+          type: string
+          minLength: 1
+          examples:
+            - com.aether.r13.multi_stream_http_3_quic_accelerator.v1
+        job_id:
+          type: string
+          minLength: 1
+        tenant_id:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          minLength: 1
+        sequence:
+          type: integer
+          minimum: 0
+        audit_checksum:
+          type: string
+          pattern: "^[a-fA-F0-9]{64}$"
+        progress_pct:
+          type: number
+          minimum: 0
+          maximum: 100
+        degraded_fallback_used:
+          type: boolean
+        correlation_id:
+          type: string
+          minLength: 1
+        timestamp_utc:
+          type: string
+          format: date-time
+        data:
+          type: object
+          additionalProperties: true

@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.aether.internal/own-18/com.aether.r13.multi_stream_http_3_quic_accelerator.v1.schema.json",
+  "title": "OWN-18 Multi-Stream HTTP/3 QUIC Accelerator SSE Event v1",
+  "description": "Frozen Q2-27 JSON Schema (Draft 2020-12) for SSE event com.aether.r13.multi_stream_http_3_quic_accelerator.v1 (owner OWN-18, platform P8 Aether Edge & Geo Suite, feature R13-F01).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "event_type",
+    "schema_version",
+    "job_id",
+    "tenant_id",
+    "status",
+    "sequence",
+    "audit_checksum",
+    "progress_pct",
+    "degraded_fallback_used",
+    "correlation_id",
+    "timestamp_utc",
+    "data"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique identifier for this emitted SSE event."
+    },
+    "event_type": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Event type identifier (com.aether.r13.multi_stream_http_3_quic_accelerator.v1).",
+      "examples": [
+        "com.aether.r13.multi_stream_http_3_quic_accelerator.v1"
+      ]
+    },
+    "schema_version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Schema version identifier for the event envelope.",
+      "examples": [
+        "com.aether.r13.multi_stream_http_3_quic_accelerator.v1",
+        "1.0"
+      ]
+    },
+    "job_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier of the accelerator job associated with this event."
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Tenant isolation identifier owning the accelerator job."
+    },
+    "status": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Current lifecycle status of the accelerator job."
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Monotonically increasing zero-based sequence number for the job event stream."
+    },
+    "audit_checksum": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$",
+      "description": "64-character lowercase or uppercase hexadecimal SHA-256 audit chain checksum."
+    },
+    "progress_pct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Completion percentage bounded inclusively between 0 and 100."
+    },
+    "degraded_fallback_used": {
+      "type": "boolean",
+      "description": "Indicates whether degraded non-QUIC transport fallback was activated."
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Distributed tracing correlation identifier propagated from the job."
+    },
+    "timestamp_utc": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 UTC timestamp when the event was emitted."
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Structured event-specific telemetry, segment progress, or terminal result payload."
+    }
+  }
+}
