@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.dev/contracts/own-18/com.aether.r13.r25_branded_email_edge_inbound_reply_pipe.v1.schema.json",
+  "title": "R25 Branded Email Edge & Inbound Reply Pipe CloudEvent v1",
+  "description": "OWN-18 (contracts.download.rpc.v1) CloudEvent schema for Feature R13-F26 (R25 Branded Email Edge & Inbound Reply Pipe).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "type",
+    "source",
+    "id",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenant_id",
+    "correlation_id",
+    "contract",
+    "owner",
+    "ownership_group",
+    "feature_id",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r25_branded_email_edge_inbound_reply_pipe.v1"
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "time": {
+      "type": "string",
+      "minLength": 1
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "contract": {
+      "type": "string",
+      "const": "contracts.download.rpc.v1"
+    },
+    "owner": {
+      "type": "string",
+      "const": "R25"
+    },
+    "ownership_group": {
+      "type": "string",
+      "const": "OWN-18"
+    },
+    "feature_id": {
+      "type": "string",
+      "const": "R13-F26"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "delivery_id",
+        "direction",
+        "status",
+        "domain",
+        "selector",
+        "mta_sts_mode",
+        "dkim_signature",
+        "message_id",
+        "thread_id",
+        "audit_checksum",
+        "degraded_fallback_used",
+        "enqueue_latency_ms"
+      ],
+      "properties": {
+        "delivery_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["outbound", "inbound"]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "dispatched",
+            "spooled_fallback",
+            "inbound_verified",
+            "rejected"
+          ]
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "selector": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mta_sts_mode": {
+          "type": "string",
+          "enum": ["enforce", "testing"]
+        },
+        "dkim_signature": {
+          "type": "string"
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thread_id": {
+          "type": ["string", "null"]
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "enqueue_latency_ms": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
