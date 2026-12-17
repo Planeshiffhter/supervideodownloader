@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.internal/contracts/core-unique/com.aether.r13.sandboxed_plugin_marketplace_hook_runtime.v1.schema.json",
+  "title": "Sandboxed Plugin & Marketplace Hook Runtime CloudEvent (R13-F32)",
+  "description": "Core-Unique CloudEvent schema for supervideodownloader R13-F32 Sandboxed Plugin & Marketplace Hook Runtime (internal.core.v1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "datacontenttype",
+    "subject",
+    "time",
+    "tenant_id",
+    "correlation_id",
+    "owner",
+    "contract_tier",
+    "contract_version",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^/supervideodownloader/r13-f32/"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.sandboxed_plugin_marketplace_hook_runtime.v1"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "minLength": 20
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "owner": {
+      "type": "string",
+      "const": "R13"
+    },
+    "contract_tier": {
+      "type": "string",
+      "const": "Core-Unique"
+    },
+    "contract_version": {
+      "type": "string",
+      "const": "internal.core.v1"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "extension_id",
+        "plugin_name",
+        "plugin_version",
+        "event_action",
+        "status",
+        "capabilities_granted",
+        "hook_name",
+        "cold_start_ms",
+        "execution_ms",
+        "degraded_fallback_used",
+        "marketplace_verified",
+        "audit_checksum",
+        "payload_summary"
+      ],
+      "properties": {
+        "extension_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "plugin_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "plugin_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "event_action": {
+          "type": "string",
+          "enum": [
+            "manifest_installed",
+            "hook_executed",
+            "hook_degraded_fallback",
+            "marketplace_verified",
+            "capability_denied"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "installed",
+            "active",
+            "completed",
+            "degraded",
+            "rejected",
+            "disabled"
+          ]
+        },
+        "capabilities_granted": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "read:queue",
+              "transform:metadata",
+              "emit:webhook",
+              "net:egress_allowlist"
+            ]
+          }
+        },
+        "hook_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "cold_start_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "execution_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "marketplace_verified": {
+          "type": "boolean"
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "payload_summary": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
