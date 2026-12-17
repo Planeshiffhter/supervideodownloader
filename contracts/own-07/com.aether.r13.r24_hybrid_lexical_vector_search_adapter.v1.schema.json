@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.local/contracts/own-07/com.aether.r13.r24_hybrid_lexical_vector_search_adapter.v1.schema.json",
+  "title": "R13-F14 R24 Hybrid Lexical-Vector Search Adapter CloudEvent v1",
+  "description": "OWN-07 contracts.search.hybrid.http.v1 CloudEvent contract for supervideodownloader R24 hybrid lexical-vector search adapter.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenant_id",
+    "correlation_id",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/supervideodownloader/search/meili/r24-hybrid-lexical-vector-search-adapter"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r24_hybrid_lexical_vector_search_adapter.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "minLength": 20
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feature_id",
+        "contract",
+        "owner",
+        "domain",
+        "operation",
+        "status",
+        "audit_checksum",
+        "metrics"
+      ],
+      "properties": {
+        "feature_id": {
+          "type": "string",
+          "const": "R13-F14"
+        },
+        "contract": {
+          "type": "string",
+          "const": "contracts.search.hybrid.http.v1"
+        },
+        "owner": {
+          "type": "string",
+          "const": "R24"
+        },
+        "domain": {
+          "type": "string",
+          "const": "OWN-07"
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "index",
+            "search",
+            "sync_checkpoint",
+            "fallback_search"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "indexing",
+            "synced",
+            "completed",
+            "degraded",
+            "failed"
+          ]
+        },
+        "checkpoint_id": {
+          "type": ["string", "null"]
+        },
+        "idempotency_key": {
+          "type": ["string", "null"]
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "latency_ms",
+            "lexical_hits",
+            "vector_hits",
+            "fused_hits",
+            "degraded_fallback_used"
+          ],
+          "properties": {
+            "latency_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "lexical_hits": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "vector_hits": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fused_hits": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            }
+          }
+        },
+        "error_envelope": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "details": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}
