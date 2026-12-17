@@ -1,0 +1,394 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://supervideodownloader.dev/contracts/col-22/contracts.desktop.shell.v1.schema.json",
+  "title": "SuperVideoDownloader Desktop Shell Contract v1 (COL-22 / R13-F39)",
+  "description": "Strict JSON Schema 2020-12 definitions for local typed IPC invocations, browser extension native-messaging frames, signed auto-updater manifests, and delta reconciliation conflict diffs.",
+  "oneOf": [
+    { "$ref": "#/$defs/ipc_invocation" },
+    { "$ref": "#/$defs/ipc_response" },
+    { "$ref": "#/$defs/native_messaging_frame" },
+    { "$ref": "#/$defs/signed_updater_manifest" },
+    { "$ref": "#/$defs/delta_sync_operation" },
+    { "$ref": "#/$defs/delta_sync_conflict_diff" },
+    { "$ref": "#/$defs/delta_sync_result" }
+  ],
+  "$defs": {
+    "ipc_invocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uri",
+        "method",
+        "request_id",
+        "tenant_id",
+        "device_id",
+        "payload",
+        "timestamp"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "pattern": "^invoke://local/standalone_desktop_app_ghost_downloader_3_native/[a-z0-9_]+$"
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "plan_segments",
+            "verify_sha256",
+            "keychain_put",
+            "keychain_get",
+            "keychain_delete",
+            "tray_register_dropzone",
+            "hotkey_register",
+            "watch_folder_scan",
+            "notify_send",
+            "tls_pin_validate",
+            "updater_verify_manifest",
+            "telemetry_snapshot",
+            "airgap_status",
+            "task_upsert",
+            "task_list",
+            "task_delete",
+            "sync_reconcile"
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "payload": {
+          "type": "object"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ipc_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "ok",
+        "method",
+        "result",
+        "error_code",
+        "error_message",
+        "elapsed_ms"
+      ],
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1
+        },
+        "result": {
+          "type": ["object", "null"]
+        },
+        "error_code": {
+          "type": ["string", "null"]
+        },
+        "error_message": {
+          "type": ["string", "null"]
+        },
+        "elapsed_ms": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "native_messaging_frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocol_version",
+        "browser",
+        "message_id",
+        "action",
+        "timestamp"
+      ],
+      "properties": {
+        "protocol_version": {
+          "const": "1.0"
+        },
+        "browser": {
+          "type": "string",
+          "enum": ["chrome", "firefox", "edge", "brave"]
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "action": {
+          "type": "string",
+          "enum": ["enqueue_download", "query_status", "ping", "cancel_download"]
+        },
+        "url": {
+          "type": ["string", "null"]
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "referrer": {
+          "type": ["string", "null"]
+        },
+        "filename_hint": {
+          "type": ["string", "null"]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "signed_updater_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "platform",
+        "channel",
+        "artifact_url",
+        "sha256",
+        "size_bytes",
+        "key_id",
+        "signature_alg",
+        "signature_hex",
+        "published_at"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["windows-11", "macos-14", "ubuntu-24.04"]
+        },
+        "channel": {
+          "type": "string",
+          "enum": ["stable", "beta", "lts"]
+        },
+        "artifact_url": {
+          "type": "string",
+          "minLength": 8
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "signature_alg": {
+          "type": "string",
+          "enum": ["ed25519", "hmac-sha256"]
+        },
+        "signature_hex": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64,128}$"
+        },
+        "published_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "delta_sync_operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op_id",
+        "seq",
+        "entity_id",
+        "op_type",
+        "fields",
+        "updated_at",
+        "device_id"
+      ],
+      "properties": {
+        "op_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "entity_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "op_type": {
+          "type": "string",
+          "enum": ["upsert", "delete"]
+        },
+        "fields": {
+          "type": "object"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "delta_sync_field_diff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "local_value",
+        "remote_value",
+        "chosen_value",
+        "requires_manual_resolution"
+      ],
+      "properties": {
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "local_value": {},
+        "remote_value": {},
+        "chosen_value": {},
+        "requires_manual_resolution": {
+          "type": "boolean"
+        }
+      }
+    },
+    "delta_sync_conflict_diff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entity_id",
+        "policy",
+        "resolved_winner",
+        "local_seq",
+        "remote_seq",
+        "field_diffs",
+        "detected_at"
+      ],
+      "properties": {
+        "entity_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "policy": {
+          "type": "string",
+          "enum": ["local_wins", "remote_wins", "manual_diff"]
+        },
+        "resolved_winner": {
+          "type": "string",
+          "enum": ["local", "remote", "manual_required"]
+        },
+        "local_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remote_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "field_diffs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/delta_sync_field_diff" }
+        },
+        "detected_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "delta_sync_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "tenant_id",
+        "device_id",
+        "last_seq",
+        "applied_remote_count",
+        "pushed_local_count",
+        "conflicts",
+        "degraded_fallback_ms",
+        "circuit_state"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["synced", "degraded_offline", "air_gapped", "conflict_pending"]
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "last_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied_remote_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pushed_local_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conflicts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/delta_sync_conflict_diff" }
+        },
+        "degraded_fallback_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "circuit_state": {
+          "type": "string",
+          "enum": ["closed", "open", "half_open"]
+        }
+      }
+    }
+  }
+}
