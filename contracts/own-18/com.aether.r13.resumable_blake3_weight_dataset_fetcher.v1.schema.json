@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.internal/contracts/own-18/com.aether.r13.resumable_blake3_weight_dataset_fetcher.v1.schema.json",
+  "title": "OWN-18 R13-F02 Resumable BLAKE3 Weight/Dataset Fetcher CloudEvent v1",
+  "description": "CloudEvent v1.0 contract for supervideodownloader R13-F02 Resumable BLAKE3 Weight/Dataset Fetcher. Canonical Owner: R13 | Contract Owner: OWN-18 (contracts.download.rpc.v1 + contracts.email.extract.v1, frozen Q2-27), P8 isolated legal/payment entity.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "aethertenantid",
+    "aetherowner",
+    "aetherfeature",
+    "aethercontractversion",
+    "aethercorrelationid",
+    "aetherauditchecksum",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/resumable-blake3-weight-dataset-fetcher"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.resumable_blake3_weight_dataset_fetcher.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "aethertenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "aetherowner": {
+      "type": "string",
+      "const": "OWN-18"
+    },
+    "aetherfeature": {
+      "type": "string",
+      "const": "R13-F02"
+    },
+    "aethercontractversion": {
+      "type": "string",
+      "const": "Q2-27"
+    },
+    "aethercorrelationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "aetherauditchecksum": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "job_id",
+        "tenant_id",
+        "idempotency_key",
+        "status",
+        "source_url",
+        "hash_algorithm",
+        "merkle_root",
+        "verified",
+        "bytes_downloaded",
+        "total_bytes",
+        "chunks_completed",
+        "total_chunks",
+        "cache_hit",
+        "degraded_fallback_used",
+        "elapsed_ms",
+        "audit_checksum",
+        "error"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "1.0"
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "RUNNING",
+            "PAUSED",
+            "COMPLETED",
+            "DEGRADED_COMPLETED",
+            "FAILED",
+            "TAMPERED"
+          ]
+        },
+        "source_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hash_algorithm": {
+          "type": "string",
+          "enum": [
+            "blake3",
+            "blake2b",
+            "sha256"
+          ]
+        },
+        "merkle_root": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{64})?$"
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "bytes_downloaded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "chunks_completed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_chunks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_hit": {
+          "type": "boolean"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "elapsed_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "code",
+                "retryable",
+                "degraded_fallback_used",
+                "correlation_id",
+                "details"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "retryable": {
+                  "type": "boolean"
+                },
+                "degraded_fallback_used": {
+                  "type": "boolean"
+                },
+                "correlation_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "details": {
+                  "type": "object"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
