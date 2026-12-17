@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.local/contracts/own-05/com.aether.r13.r03_cloudevents_durable_workflow_bridge.v1.schema.json",
+  "title": "R03 CloudEvents & Durable Workflow Bridge Event (v1)",
+  "description": "OWN-05 CloudEvents 1.0 contract (contracts.workflow.cloudevents.v1) for R13-F13 supervideodownloader durable workflow outbox bridge.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "tenantid",
+    "correlationid",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r03_cloudevents_durable_workflow_bridge.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "subject": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 256
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feature_id",
+        "owner",
+        "contract",
+        "workflow_id",
+        "event_action",
+        "target_url",
+        "idempotency_key",
+        "audit_checksum",
+        "status",
+        "attempt_count",
+        "degraded_fallback_used",
+        "payload"
+      ],
+      "properties": {
+        "feature_id": {
+          "type": "string",
+          "const": "R13-F13"
+        },
+        "owner": {
+          "type": "string",
+          "const": "R03"
+        },
+        "contract": {
+          "type": "string",
+          "const": "contracts.workflow.cloudevents.v1"
+        },
+        "workflow_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "event_action": {
+          "type": "string",
+          "enum": [
+            "enqueue",
+            "dispatch",
+            "delivered",
+            "retry_scheduled",
+            "dead_lettered",
+            "replayed",
+            "degraded_fallback"
+          ]
+        },
+        "target_url": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 8,
+          "maxLength": 2048
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "leased",
+            "dispatched",
+            "retry_scheduled",
+            "dead_letter",
+            "degraded_queued"
+          ]
+        },
+        "attempt_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "payload": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
