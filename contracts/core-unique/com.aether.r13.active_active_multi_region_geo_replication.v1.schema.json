@@ -1,0 +1,339 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.internal/contracts/core-unique/com.aether.r13.active_active_multi_region_geo_replication.v1.schema.json",
+  "title": "Active-Active Multi-Region Geo-Replication CloudEvent v1",
+  "description": "Strict CloudEvents 1.0 contract for R13-F36 (Active-Active Multi-Region Geo-Replication) in Planeshiffhter/supervideodownloader.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "correlationid",
+    "tenantid",
+    "eventkind",
+    "datadigest",
+    "signature",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "urn:aether:supervideodownloader:r13:f36:geo-replication"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.active_active_multi_region_geo_replication.v1"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^tenant/[A-Za-z0-9_.-]+/shard/[A-Za-z0-9_.-]+$"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "eventkind": {
+      "type": "string",
+      "enum": [
+        "shard_registered",
+        "route_resolved",
+        "delta_replicated",
+        "conflict_resolved",
+        "region_failover",
+        "ttfb_sla_breached",
+        "fallback_triggered"
+      ]
+    },
+    "datadigest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^hmac-sha256:[0-9a-f]{64}$"
+    },
+    "data": {
+      "type": "object",
+      "required": ["shard_id", "tenant_id"],
+      "properties": {
+        "shard_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "eventkind": { "const": "shard_registered" } }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "shard_id",
+              "tenant_id",
+              "home_region",
+              "replica_regions",
+              "lease_epoch",
+              "status"
+            ],
+            "properties": {
+              "shard_id": { "type": "string", "minLength": 1 },
+              "tenant_id": { "type": "string", "minLength": 1 },
+              "home_region": { "type": "string", "minLength": 1 },
+              "replica_regions": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "residency_zone": { "type": ["string", "null"] },
+              "lease_epoch": { "type": "integer", "minimum": 1 },
+              "status": { "type": "string", "minLength": 1 }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "eventkind": { "const": "route_resolved" } }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "shard_id",
+              "tenant_id",
+              "selected_region",
+              "estimated_ttfb_ms",
+              "p95_ttfb_ms",
+              "residency_pinned",
+              "sla_met"
+            ],
+            "properties": {
+              "shard_id": { "type": "string", "minLength": 1 },
+              "tenant_id": { "type": "string", "minLength": 1 },
+              "selected_region": { "type": "string", "minLength": 1 },
+              "estimated_ttfb_ms": { "type": "number", "minimum": 0 },
+              "p95_ttfb_ms": { "type": "number", "minimum": 0 },
+              "residency_pinned": { "type": "boolean" },
+              "sla_met": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "eventkind": { "const": "delta_replicated" } }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "shard_id",
+              "tenant_id",
+              "key",
+              "origin_region",
+              "target_regions",
+              "fencing_epoch",
+              "vector_clock",
+              "write_hash",
+              "replication_lag_ms"
+            ],
+            "properties": {
+              "shard_id": { "type": "string", "minLength": 1 },
+              "tenant_id": { "type": "string", "minLength": 1 },
+              "key": { "type": "string", "minLength": 1 },
+              "origin_region": { "type": "string", "minLength": 1 },
+              "target_regions": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "fencing_epoch": { "type": "integer", "minimum": 1 },
+              "vector_clock": {
+                "type": "object",
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              },
+              "write_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "replication_lag_ms": { "type": "number", "minimum": 0 }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "eventkind": { "const": "conflict_resolved" } }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "shard_id",
+              "tenant_id",
+              "key",
+              "winner_region",
+              "winner_write_hash",
+              "loser_region",
+              "loser_write_hash",
+              "resolution_strategy",
+              "merged_vector_clock"
+            ],
+            "properties": {
+              "shard_id": { "type": "string", "minLength": 1 },
+              "tenant_id": { "type": "string", "minLength": 1 },
+              "key": { "type": "string", "minLength": 1 },
+              "winner_region": { "type": "string", "minLength": 1 },
+              "winner_write_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "loser_region": { "type": "string", "minLength": 1 },
+              "loser_write_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "resolution_strategy": { "type": "string", "const": "lww_element_set_deterministic" },
+              "merged_vector_clock": {
+                "type": "object",
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "eventkind": { "const": "region_failover" } }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "shard_id",
+              "tenant_id",
+              "previous_primary",
+              "promoted_primary",
+              "new_lease_epoch",
+              "reason"
+            ],
+            "properties": {
+              "shard_id": { "type": "string", "minLength": 1 },
+              "tenant_id": { "type": "string", "minLength": 1 },
+              "previous_primary": { "type": "string", "minLength": 1 },
+              "promoted_primary": { "type": "string", "minLength": 1 },
+              "new_lease_epoch": { "type": "integer", "minimum": 2 },
+              "reason": { "type": "string", "minLength": 1 }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "eventkind": { "const": "ttfb_sla_breached" } }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "shard_id",
+              "tenant_id",
+              "region_id",
+              "observed_ttfb_ms",
+              "p95_ttfb_ms",
+              "sla_threshold_ms"
+            ],
+            "properties": {
+              "shard_id": { "type": "string", "minLength": 1 },
+              "tenant_id": { "type": "string", "minLength": 1 },
+              "region_id": { "type": "string", "minLength": 1 },
+              "observed_ttfb_ms": { "type": "number", "minimum": 0 },
+              "p95_ttfb_ms": { "type": "number", "minimum": 0 },
+              "sla_threshold_ms": { "type": "number", "exclusiveMinimum": 0 }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "eventkind": { "const": "fallback_triggered" } }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "shard_id",
+              "tenant_id",
+              "error_code",
+              "degraded_mode",
+              "failed_peers",
+              "fallback_latency_ms",
+              "spooled_delta_id"
+            ],
+            "properties": {
+              "shard_id": { "type": "string", "minLength": 1 },
+              "tenant_id": { "type": "string", "minLength": 1 },
+              "error_code": { "type": "string", "const": "CORE_PROVIDER_UNAVAILABLE" },
+              "degraded_mode": { "type": "string", "const": "local_region_spool" },
+              "failed_peers": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 },
+                "minItems": 1
+              },
+              "fallback_latency_ms": { "type": "number", "minimum": 0 },
+              "spooled_delta_id": { "type": "string", "minLength": 1 }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ]
+}
