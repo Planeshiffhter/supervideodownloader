@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.internal/contracts/core-unique/com.aether.r13.frozen_v1_0_openapi_grpc_typed_client_sdks.v1.schema.json",
+  "title": "R13-F16 Frozen v1.0 OpenAPI/gRPC & Typed Client SDKs CloudEvent Contract",
+  "description": "Core-Unique (internal.core.v1) CloudEvent v1.0 schema for supervideodownloader frozen v1.0 OpenAPI/gRPC codegen and tenant-scoped API key gateway operations.",
+  "type": "object",
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "tenantid",
+    "correlationid",
+    "data"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/frozen-v1-0-openapi-grpc-typed-client-sdks"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.frozen_v1_0_openapi_grpc_typed_client_sdks.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "contract_tier",
+        "ownership",
+        "owner_repo",
+        "feature_id",
+        "operation",
+        "tenant_id",
+        "status",
+        "spec_version",
+        "spec_fingerprint_sha256",
+        "audit_checksum",
+        "degraded_fallback_used"
+      ],
+      "additionalProperties": false,
+      "not": {
+        "anyOf": [
+          { "required": ["api_key"] },
+          { "required": ["raw_key"] },
+          { "required": ["plaintext_secret"] },
+          { "required": ["secret"] }
+        ]
+      },
+      "properties": {
+        "contract_tier": {
+          "type": "string",
+          "const": "internal.core.v1"
+        },
+        "ownership": {
+          "type": "string",
+          "const": "CANONICAL-OWNER"
+        },
+        "owner_repo": {
+          "type": "string",
+          "const": "R13"
+        },
+        "feature_id": {
+          "type": "string",
+          "const": "R13-F16"
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "grant_api_key",
+            "verify_api_key",
+            "revoke_api_key",
+            "generate_sdk",
+            "verify_spec_fingerprint"
+          ]
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "grant_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "REVOKED", "VERIFIED", "DENIED", "GENERATED", "DEGRADED"]
+        },
+        "key_prefix": {
+          "type": ["string", "null"],
+          "maxLength": 64
+        },
+        "key_hash_sha256": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "uniqueItems": true
+        },
+        "expires_at": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "spec_version": {
+          "type": "string",
+          "const": "1.0.0"
+        },
+        "spec_fingerprint_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "languages": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["python", "typescript", "grpc"]
+          },
+          "uniqueItems": true
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "gateway_latency_ms": {
+          "type": ["number", "null"],
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
