@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.aether.internal/core-unique/com.aether.r13.self_optimizing_autonomous_domain_agent_v2.v1.schema.json",
+  "title": "Aether R13 Self-Optimizing Autonomous Domain Agent v2 CloudEvent v1",
+  "description": "Strict CloudEvents 1.0 schema for Feature R13-F35 (Self-Optimizing Autonomous Domain Agent v2) lifecycle, optimization, sandbox, and fallback events.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "correlationid",
+    "tenantid",
+    "integrityhash",
+    "signature",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.self_optimizing_autonomous_domain_agent_v2.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "integrityhash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^hmac-sha256:[0-9a-f]{64}$"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_kind",
+        "run_id",
+        "tenant_id",
+        "state",
+        "step_index",
+        "emitted_at",
+        "feature_id",
+        "category",
+        "tier"
+      ],
+      "properties": {
+        "event_kind": {
+          "type": "string",
+          "enum": [
+            "run_started",
+            "plan_generated",
+            "step_executed",
+            "self_optimized",
+            "sandbox_spun_up",
+            "run_completed",
+            "run_failed",
+            "fallback_triggered"
+          ]
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "INIT",
+            "PLAN",
+            "ACT",
+            "OBSERVE",
+            "REFLECT",
+            "OPTIMIZE",
+            "COMPLETE",
+            "FAILED",
+            "BUDGET_EXHAUSTED",
+            "PAUSED",
+            "CANCELLED"
+          ]
+        },
+        "step_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "emitted_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "feature_id": {
+          "type": "string",
+          "const": "R13-F35"
+        },
+        "category": {
+          "type": "string",
+          "const": "Autonomous AI"
+        },
+        "tier": {
+          "type": "string",
+          "const": "Enterprise L1"
+        },
+        "goal": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "tool_name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "domain": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "sandbox_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "spinup_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "policy_version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rollback_applied": {
+          "type": "boolean"
+        },
+        "error_code": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "provider": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "degraded": {
+          "type": "boolean"
+        },
+        "details": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
