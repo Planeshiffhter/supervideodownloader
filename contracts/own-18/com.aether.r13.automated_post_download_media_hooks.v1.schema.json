@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.aether.internal/own-18/com.aether.r13.automated_post_download_media_hooks.v1.schema.json",
+  "title": "OWN-18 Automated Post-Download Media Hooks CloudEvent v1",
+  "description": "CloudEvents 1.0 envelope schema for R13-F07 Automated Post-Download Media Hooks under OWN-18 (contracts.download.rpc.v1 + contracts.email.extract.v1, frozen Q2-27, P8 isolated legal/payment entity).",
+  "x-canonical-owner": "R13",
+  "x-contract-owner": "OWN-18",
+  "x-contracts": [
+    "contracts.download.rpc.v1",
+    "contracts.email.extract.v1"
+  ],
+  "x-frozen-quarter": "Q2-27",
+  "x-entity-isolation": "P8",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "tenantid",
+    "idempotencykey",
+    "correlationid",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/automated-post-download-media-hooks"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.automated_post_download_media_hooks.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "dataschema": {
+      "type": "string",
+      "const": "https://schemas.aether.internal/own-18/com.aether.r13.automated_post_download_media_hooks.v1.schema.json"
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "idempotencykey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^sha256=[0-9a-f]{64}$"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "hook_id",
+        "tenant_id",
+        "download_id",
+        "action",
+        "status",
+        "media_path",
+        "target_url",
+        "attempt",
+        "audit_checksum",
+        "degraded_fallback_used",
+        "parameters",
+        "result",
+        "error",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "1.0"
+        },
+        "hook_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "download_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "transcode_trigger",
+            "metadata_tagger",
+            "webhook_notify",
+            "checksum_verify"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "scheduled",
+            "queued",
+            "dispatching",
+            "delivered",
+            "degraded_dlq",
+            "failed"
+          ]
+        },
+        "media_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "target_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2048
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "type": "object"
+        },
+        "result": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "code",
+                "retryable",
+                "degraded_fallback_used",
+                "correlation_id",
+                "details"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "retryable": {
+                  "type": "boolean"
+                },
+                "degraded_fallback_used": {
+                  "type": "boolean"
+                },
+                "correlation_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "details": {
+                  "type": "object"
+                }
+              }
+            }
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}
