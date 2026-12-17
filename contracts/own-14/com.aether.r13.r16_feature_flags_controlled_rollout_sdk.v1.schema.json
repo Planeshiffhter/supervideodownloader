@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.dev/contracts/own-14/com.aether.r13.r16_feature_flags_controlled_rollout_sdk.v1.schema.json",
+  "title": "R16 Feature Flags & Controlled Rollout SDK CloudEvent (OWN-14)",
+  "description": "CloudEvent v1.0 schema for feature R13-F25 (R16 Feature Flags & Controlled Rollout SDK) governed by OWN-14 (contracts.telemetry.otel.v1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "tenantid",
+    "correlationid",
+    "traceparent",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/r16-feature-flags-controlled-rollout-sdk"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r16_feature_flags_controlled_rollout_sdk.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "traceparent": {
+      "type": "string",
+      "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feature_id",
+        "owner",
+        "contract",
+        "event_kind",
+        "tenant_id",
+        "flag_key",
+        "subject_id",
+        "variant",
+        "value",
+        "bucket",
+        "reason",
+        "degraded_fallback_used",
+        "latency_ms",
+        "audit_checksum"
+      ],
+      "properties": {
+        "feature_id": {
+          "type": "string",
+          "const": "R13-F25"
+        },
+        "owner": {
+          "type": "string",
+          "const": "R16"
+        },
+        "contract": {
+          "type": "string",
+          "const": "contracts.telemetry.otel.v1"
+        },
+        "event_kind": {
+          "type": "string",
+          "enum": [
+            "flag.evaluated",
+            "assignment.created",
+            "assignment.replayed",
+            "flags.synced",
+            "flags.degraded_fallback"
+          ]
+        },
+        "assignment_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": ["string", "null"],
+          "maxLength": 256
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "flag_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "subject_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "variant": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "value": {
+          "description": "Resolved flag value of any JSON scalar, object, or array type."
+        },
+        "bucket": {
+          "type": "number",
+          "minimum": 0.0,
+          "exclusiveMaximum": 1.0
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "kill_switch",
+            "disabled",
+            "force_override",
+            "targeting_rule",
+            "experiment_variant",
+            "sticky_rollout",
+            "rollout_excluded",
+            "default_fallback"
+          ]
+        },
+        "rule_matched": {
+          "type": ["string", "null"]
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "latency_ms": {
+          "type": "number",
+          "minimum": 0.0
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "error": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "OWN14_PROVIDER_UNAVAILABLE"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "details": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}
