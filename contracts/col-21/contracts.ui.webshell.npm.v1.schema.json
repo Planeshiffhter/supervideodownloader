@@ -1,0 +1,326 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://supervideodownloader.local/contracts/col-21/contracts.ui.webshell.npm.v1.schema.json",
+  "title": "contracts.ui.webshell.npm.v1",
+  "description": "Strict COL-21 contract schema for the R13-F38 Standalone Web Application (session bootstrap, command palette, OWN-13 W3C DTCG tokens, WCAG 2.2 AA audit report, and SES-2 degraded-mode banners).",
+  "oneOf": [
+    { "$ref": "#/$defs/SessionBootstrapResponse" },
+    { "$ref": "#/$defs/CommandPaletteResponse" },
+    { "$ref": "#/$defs/DtcgTokenBundle" },
+    { "$ref": "#/$defs/WcagAuditReport" },
+    { "$ref": "#/$defs/DegradedBanner" }
+  ],
+  "$defs": {
+    "BillingTier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tier_id", "name", "monthly_usd", "display_price", "highlights"],
+      "properties": {
+        "tier_id": {
+          "type": "string",
+          "enum": [
+            "free_local_desktop",
+            "pro_cloud_relay",
+            "team_archive_api",
+            "enterprise_bulk_ingest"
+          ]
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "monthly_usd": { "type": "number", "minimum": 0 },
+        "display_price": { "type": "string", "minLength": 1 },
+        "highlights": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "DegradedBanner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "service_id",
+        "service_name",
+        "severity",
+        "circuit_state",
+        "message",
+        "fallback_mode",
+        "evaluation_ms",
+        "standalone_operational"
+      ],
+      "properties": {
+        "service_id": {
+          "type": "string",
+          "enum": ["R22/R08", "R07/R16", "R20", "R38"]
+        },
+        "service_name": { "type": "string", "minLength": 1 },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "circuit_state": { "type": "string", "enum": ["closed", "open", "half_open"] },
+        "message": { "type": "string", "minLength": 1 },
+        "fallback_mode": { "type": "string", "minLength": 1 },
+        "evaluation_ms": { "type": "number", "minimum": 0, "exclusiveMaximum": 500 },
+        "standalone_operational": { "type": "boolean" }
+      }
+    },
+    "DtcgTokenLeaf": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["$value", "$type"],
+      "properties": {
+        "$value": {},
+        "$type": {
+          "type": "string",
+          "enum": [
+            "color",
+            "dimension",
+            "fontFamily",
+            "fontWeight",
+            "duration",
+            "cubicBezier",
+            "number",
+            "shadow"
+          ]
+        },
+        "$description": { "type": "string" }
+      }
+    },
+    "DtcgTokenBundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "owner", "theme", "tokens", "a11y_metadata"],
+      "properties": {
+        "schema": { "type": "string", "const": "https://design-tokens.github.io/community-group/format/" },
+        "owner": { "type": "string", "const": "OWN-13" },
+        "theme": { "type": "string", "enum": ["dark", "light"] },
+        "tokens": {
+          "type": "object",
+          "required": ["color", "dimension", "typography", "motion"],
+          "properties": {
+            "color": { "type": "object" },
+            "dimension": { "type": "object" },
+            "typography": { "type": "object" },
+            "motion": { "type": "object" }
+          }
+        },
+        "a11y_metadata": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "standard",
+            "skip_link",
+            "landmark_regions",
+            "aria_live_regions",
+            "command_palette_shortcut",
+            "min_target_size_px",
+            "focus_ring_px"
+          ],
+          "properties": {
+            "standard": { "type": "string", "const": "WCAG 2.2 AA" },
+            "skip_link": { "type": "boolean" },
+            "landmark_regions": {
+              "type": "array",
+              "items": { "type": "string" },
+              "minItems": 2
+            },
+            "aria_live_regions": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "command_palette_shortcut": { "type": "string", "minLength": 1 },
+            "min_target_size_px": { "type": "number", "minimum": 24 },
+            "focus_ring_px": { "type": "number", "minimum": 2 }
+          }
+        }
+      }
+    },
+    "WcagCheckItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "criterion", "passed", "severity", "details"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "criterion": { "type": "string", "minLength": 1 },
+        "passed": { "type": "boolean" },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "details": { "type": "string", "minLength": 1 }
+      }
+    },
+    "WcagAuditReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["standard", "passed", "critical_violations", "warnings", "checks", "evaluated_at"],
+      "properties": {
+        "standard": { "type": "string", "const": "WCAG 2.2 AA" },
+        "passed": { "type": "boolean" },
+        "critical_violations": { "type": "integer", "minimum": 0 },
+        "warnings": { "type": "integer", "minimum": 0 },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/WcagCheckItem" }
+        },
+        "evaluated_at": { "type": "string", "minLength": 1 }
+      }
+    },
+    "OnboardingStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "route", "estimated_seconds", "completed"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "route": { "type": "string", "minLength": 1 },
+        "estimated_seconds": { "type": "integer", "minimum": 1 },
+        "completed": { "type": "boolean" }
+      }
+    },
+    "SessionBootstrapResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "ownership",
+        "session",
+        "principal",
+        "feature_flags",
+        "design_tokens",
+        "accessibility",
+        "degraded_banners",
+        "banner_evaluation_ms",
+        "onboarding",
+        "billing_tiers"
+      ],
+      "properties": {
+        "contract_version": { "type": "string", "const": "contracts.ui.webshell.npm.v1" },
+        "ownership": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["adapter", "repo", "feature", "tokens_owner", "p8_dependency", "standalone_mode"],
+          "properties": {
+            "adapter": { "type": "string", "const": "THIN-ADAPTER" },
+            "repo": { "type": "string", "const": "R13" },
+            "feature": { "type": "string", "const": "R13-F38" },
+            "tokens_owner": { "type": "string", "const": "OWN-13" },
+            "p8_dependency": { "type": "boolean", "const": false },
+            "standalone_mode": { "type": "boolean", "const": true }
+          }
+        },
+        "session": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "tenant_id", "user_id", "prefs", "updated_at"],
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "tenant_id": { "type": "string", "minLength": 1 },
+            "user_id": { "type": "string", "minLength": 1 },
+            "prefs": { "type": "object" },
+            "updated_at": { "type": "string", "minLength": 1 }
+          }
+        },
+        "principal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "user_id",
+            "tenant_id",
+            "roles",
+            "auth_method",
+            "passkey_attested",
+            "issuer",
+            "jti",
+            "expires_at",
+            "allowed_tenants"
+          ],
+          "properties": {
+            "user_id": { "type": "string", "minLength": 1 },
+            "tenant_id": { "type": "string", "minLength": 1 },
+            "roles": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "enum": ["viewer", "operator", "admin", "owner"] }
+            },
+            "auth_method": { "type": "string", "enum": ["oidc", "saml", "passkey"] },
+            "passkey_attested": { "type": "boolean" },
+            "issuer": { "type": "string", "minLength": 1 },
+            "jti": { "type": "string", "minLength": 1 },
+            "expires_at": { "type": "string", "minLength": 1 },
+            "allowed_tenants": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "feature_flags": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "flags"],
+          "properties": {
+            "source": { "type": "string", "enum": ["r16", "standalone_fallback"] },
+            "flags": {
+              "type": "object",
+              "additionalProperties": { "type": "boolean" }
+            }
+          }
+        },
+        "design_tokens": { "$ref": "#/$defs/DtcgTokenBundle" },
+        "accessibility": { "$ref": "#/$defs/WcagAuditReport" },
+        "degraded_banners": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DegradedBanner" }
+        },
+        "banner_evaluation_ms": { "type": "number", "minimum": 0, "exclusiveMaximum": 500 },
+        "onboarding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["target_seconds", "total_estimated_seconds", "completed_count", "total_steps", "steps"],
+          "properties": {
+            "target_seconds": { "type": "integer", "const": 120 },
+            "total_estimated_seconds": { "type": "integer", "maximum": 120 },
+            "completed_count": { "type": "integer", "minimum": 0 },
+            "total_steps": { "type": "integer", "minimum": 1 },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/OnboardingStep" }
+            }
+          }
+        },
+        "billing_tiers": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/BillingTier" }
+        }
+      }
+    },
+    "CommandPaletteEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "route", "category", "shortcut", "score"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "route": { "type": "string", "minLength": 1 },
+        "category": { "type": "string", "enum": ["navigation", "action"] },
+        "shortcut": { "type": "string", "minLength": 1 },
+        "score": { "type": "number", "minimum": 0 }
+      }
+    },
+    "CommandPaletteResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "query", "hotkey", "total", "results"],
+      "properties": {
+        "contract_version": { "type": "string", "const": "contracts.ui.webshell.npm.v1" },
+        "query": { "type": "string" },
+        "hotkey": { "type": "string", "const": "Cmd/Ctrl+K" },
+        "total": { "type": "integer", "minimum": 0 },
+        "results": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CommandPaletteEntry" }
+        }
+      }
+    }
+  }
+}
