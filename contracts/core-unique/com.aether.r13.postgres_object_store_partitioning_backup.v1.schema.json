@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.aether.internal/core-unique/com.aether.r13.postgres_object_store_partitioning_backup.v1.schema.json",
+  "title": "R13-F17 Postgres/Object-Store Partitioning & Backup CloudEvent (v1)",
+  "description": "CANONICAL-OWNER Core-Unique internal.core.v1 CloudEvent contract for supervideodownloader Postgres/Object-Store Partitioning & Backup (R13-F17).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "tenantid",
+    "correlationid",
+    "contract_tier",
+    "ownership",
+    "owner_repo",
+    "feature_id",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/postgres-object-store-partitioning-backup"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.postgres_object_store_partitioning_backup.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 128
+    },
+    "contract_tier": {
+      "type": "string",
+      "const": "internal.core.v1"
+    },
+    "ownership": {
+      "type": "string",
+      "const": "CANONICAL-OWNER"
+    },
+    "owner_repo": {
+      "type": "string",
+      "const": "R13"
+    },
+    "feature_id": {
+      "type": "string",
+      "const": "R13-F17"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "record_id",
+        "tenant_id",
+        "status",
+        "partition_name",
+        "hash_bucket",
+        "time_slice",
+        "object_store_prefix",
+        "snapshot_id",
+        "manifest_checksum",
+        "chunk_count",
+        "delta_chunk_count",
+        "total_bytes",
+        "delta_bytes",
+        "degraded_fallback_used",
+        "audit_checksum",
+        "created_at"
+      ],
+      "properties": {
+        "operation": {
+          "type": "string",
+          "enum": [
+            "partition.routed",
+            "backup.created",
+            "backup.fallback_created",
+            "restore.verified"
+          ]
+        },
+        "record_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ACTIVE",
+            "COMPLETED",
+            "DEGRADED_FALLBACK",
+            "RESTORED",
+            "FAILED"
+          ]
+        },
+        "partition_name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{1,100}$"
+        },
+        "hash_bucket": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "time_slice": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+        },
+        "object_store_prefix": {
+          "type": "string",
+          "pattern": "^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/p[0-9]{2}/[0-9]{4}-(0[1-9]|1[0-2])/[0-9a-f]{16}/$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "parent_snapshot_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "manifest_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "chunk_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "delta_chunk_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "delta_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "restored_verified": {
+          "type": ["boolean", "null"]
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}
