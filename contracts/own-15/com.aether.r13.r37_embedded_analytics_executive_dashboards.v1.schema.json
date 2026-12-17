@@ -1,0 +1,286 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.dev/contracts/own-15/com.aether.r13.r37_embedded_analytics_executive_dashboards.v1.schema.json",
+  "title": "R37 Embedded Analytics & Executive Dashboards CloudEvent v1",
+  "description": "OWN-15 contract schema (contracts.bi.embed.jwt.v1) for R13-F23 R37 Embedded Analytics & Executive Dashboards in supervideodownloader.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "type",
+    "source",
+    "id",
+    "time",
+    "datacontenttype",
+    "subject",
+    "contract",
+    "owner",
+    "domain",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r37_embedded_analytics_executive_dashboards.v1"
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^/supervideodownloader/r37-embedded-analytics-executive-dashboards(/.*)?$"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    },
+    "contract": {
+      "type": "string",
+      "const": "contracts.bi.embed.jwt.v1"
+    },
+    "owner": {
+      "type": "string",
+      "const": "R37"
+    },
+    "domain": {
+      "type": "string",
+      "const": "OWN-15"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schedule_id",
+        "tenant_id",
+        "dashboard_id",
+        "status",
+        "audit_checksum",
+        "correlation_id",
+        "degraded_fallback_used"
+      ],
+      "properties": {
+        "schedule_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "dashboard_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "scheduled",
+            "active",
+            "rendering",
+            "completed",
+            "degraded",
+            "revoked",
+            "failed"
+          ]
+        },
+        "embed_jwt_metadata": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "jti",
+            "kid",
+            "alg",
+            "iss",
+            "aud",
+            "iat",
+            "nbf",
+            "exp",
+            "ttl_seconds",
+            "row_level_security"
+          ],
+          "properties": {
+            "jti": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "alg": {
+              "type": "string",
+              "enum": ["RS256", "HS256"]
+            },
+            "iss": {
+              "type": "string",
+              "minLength": 1
+            },
+            "aud": {
+              "type": "string",
+              "minLength": 1
+            },
+            "iat": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "nbf": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "exp": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "ttl_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 900
+            },
+            "row_level_security": {
+              "type": "object",
+              "required": ["tenant_id"],
+              "properties": {
+                "tenant_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "region": {
+                  "type": "string"
+                },
+                "workspace_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "type": ["string", "number", "boolean", "array"]
+              }
+            }
+          }
+        },
+        "widget_snapshot": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tenant_id",
+            "dashboard_id",
+            "downloads_per_day",
+            "throughput_mbps_p50",
+            "throughput_mbps_p95",
+            "throughput_mbps_p99",
+            "error_budget_remaining_pct",
+            "active_seats",
+            "render_latency_ms",
+            "degraded_fallback_used",
+            "captured_at"
+          ],
+          "properties": {
+            "tenant_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "dashboard_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "downloads_per_day": {
+              "type": "number",
+              "minimum": 0
+            },
+            "throughput_mbps_p50": {
+              "type": "number",
+              "minimum": 0
+            },
+            "throughput_mbps_p95": {
+              "type": "number",
+              "minimum": 0
+            },
+            "throughput_mbps_p99": {
+              "type": "number",
+              "minimum": 0
+            },
+            "error_budget_remaining_pct": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "active_seats": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "render_latency_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "captured_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "correlation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "error_envelope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "OWN15_PROVIDER_UNAVAILABLE"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "details": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}
