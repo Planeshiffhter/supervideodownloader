@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.dev/contracts/own-14/com.aether.r13.stripe_usage_metering_self_serve_billing.v1.schema.json",
+  "title": "R13-F20 Stripe Usage Metering & Self-Serve Billing CloudEvent (OWN-14)",
+  "description": "CloudEvent v1.0 envelope and OWN-14 telemetry contract for supervideodownloader Stripe/R07 usage metering, entitlement evaluation, and self-serve billing events.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenant_id",
+    "correlation_id",
+    "contract",
+    "owner",
+    "feature_id",
+    "otel_trace_id",
+    "otel_span_id",
+    "audit_checksum",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/stripe-usage-metering-self-serve-billing"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.stripe_usage_metering_self_serve_billing.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tenant_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$"
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "contract": {
+      "type": "string",
+      "const": "contracts.telemetry.otel.v1"
+    },
+    "owner": {
+      "type": "string",
+      "const": "R07"
+    },
+    "feature_id": {
+      "type": "string",
+      "const": "R13-F20"
+    },
+    "otel_trace_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "otel_span_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "audit_checksum": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_kind",
+        "record_id",
+        "idempotency_key",
+        "status",
+        "plan_tier",
+        "degraded_fallback_used"
+      ],
+      "properties": {
+        "event_kind": {
+          "type": "string",
+          "enum": [
+            "usage_metered",
+            "usage_buffered_local",
+            "entitlement_evaluated",
+            "plan_changed",
+            "stripe_webhook_processed"
+          ]
+        },
+        "record_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "synced",
+            "buffered_local",
+            "active",
+            "evaluated",
+            "webhook_applied",
+            "degraded"
+          ]
+        },
+        "plan_tier": {
+          "type": "string",
+          "enum": [
+            "free",
+            "pro",
+            "team",
+            "enterprise"
+          ]
+        },
+        "metric": {
+          "type": ["string", "null"],
+          "enum": [
+            "bytes_downloaded",
+            "quic_streams",
+            "ai_tokens",
+            "api_calls",
+            null
+          ]
+        },
+        "quantity": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "estimated_cost_usd": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]+(\\.[0-9]{1,6})?$"
+        },
+        "window_mode": {
+          "type": ["string", "null"],
+          "enum": [
+            "sliding",
+            "tumbling",
+            null
+          ]
+        },
+        "window_seconds": {
+          "type": ["integer", "null"],
+          "minimum": 60
+        },
+        "allowed": {
+          "type": ["boolean", "null"]
+        },
+        "soft_cap_exceeded": {
+          "type": ["boolean", "null"]
+        },
+        "hard_cap_exceeded": {
+          "type": ["boolean", "null"]
+        },
+        "cache_hit": {
+          "type": ["boolean", "null"]
+        },
+        "latency_ms": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "error_code": {
+          "type": ["string", "null"],
+          "enum": [
+            "OWN14_PROVIDER_UNAVAILABLE",
+            null
+          ]
+        }
+      }
+    }
+  }
+}
