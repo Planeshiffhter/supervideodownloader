@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.aether.local/own-18/com.aether.r13.authenticated_browser_cookie_bridge.v1.schema.json",
+  "title": "Authenticated Browser Cookie Bridge CloudEvent v1",
+  "description": "OWN-18 (CANONICAL-OWNER R13, frozen Q2-27, contracts.download.rpc.v1 + contracts.email.extract.v1, P8 isolated legal/payment entity) CloudEvent envelope for Authenticated Browser Cookie Bridge.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "tenantid",
+    "correlationid",
+    "auditchecksum",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "const": "/api/v2/supervideodownloader/authenticated-browser-cookie-bridge"
+    },
+    "type": {
+      "const": "com.aether.r13.authenticated_browser_cookie_bridge.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "https://contracts.aether.local/own-18/com.aether.r13.authenticated_browser_cookie_bridge.v1.schema.json"
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "auditchecksum": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "owner": {
+      "const": "OWN-18"
+    },
+    "canonicalowner": {
+      "const": "R13"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "bridge_id",
+        "tenant_id",
+        "idempotency_key",
+        "status",
+        "target_url",
+        "source_format",
+        "extraction_mode",
+        "degraded_fallback_used",
+        "calibrated_confidence",
+        "cookie_count",
+        "valid_cookie_count",
+        "rejected_cookie_count",
+        "cookies",
+        "audit_checksum",
+        "previous_audit_checksum",
+        "correlation_id",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "bridge_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "VALIDATING",
+            "COMPLETED",
+            "DEGRADED_COMPLETED",
+            "FAILED"
+          ]
+        },
+        "target_url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
+        },
+        "source_format": {
+          "type": "string",
+          "enum": ["netscape", "json", "auto"]
+        },
+        "extraction_mode": {
+          "type": "string",
+          "enum": ["hybrid_r38", "deterministic_fallback"]
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "calibrated_confidence": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "cookie_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "valid_cookie_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejected_cookie_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cookies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/redactedCookie"
+          }
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "previous_audit_checksum": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "correlation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "webhook_delivery": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["delivered", "status_code", "attempts", "signature_header"],
+          "properties": {
+            "delivered": { "type": "boolean" },
+            "status_code": { "type": ["integer", "null"] },
+            "attempts": { "type": "integer", "minimum": 0 },
+            "signature_header": { "type": "string" },
+            "error": { "type": ["string", "null"] }
+          }
+        },
+        "error_envelope": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": { "type": "string", "minLength": 1 },
+            "retryable": { "type": "boolean" },
+            "degraded_fallback_used": { "type": "boolean" },
+            "correlation_id": { "type": "string", "minLength": 1 },
+            "details": { "type": "object" }
+          }
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sourceSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "line_start",
+        "line_end",
+        "byte_start",
+        "byte_end",
+        "source_format"
+      ],
+      "properties": {
+        "line_start": { "type": "integer", "minimum": 1 },
+        "line_end": { "type": "integer", "minimum": 1 },
+        "byte_start": { "type": "integer", "minimum": 0 },
+        "byte_end": { "type": "integer", "minimum": 0 },
+        "source_format": { "type": "string", "enum": ["netscape", "json"] }
+      }
+    },
+    "redactedCookie": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "domain",
+        "path",
+        "secure",
+        "http_only",
+        "same_site",
+        "expires_at",
+        "is_expired",
+        "is_domain_match",
+        "is_valid",
+        "value_hmac_sha256",
+        "redacted_preview",
+        "calibrated_confidence",
+        "validation_issues",
+        "source_span"
+      ],
+      "properties": {
+        "name": { "type": "string" },
+        "domain": { "type": "string" },
+        "path": { "type": "string" },
+        "secure": { "type": "boolean" },
+        "http_only": { "type": "boolean" },
+        "same_site": {
+          "type": "string",
+          "enum": ["Strict", "Lax", "None", "Unspecified"]
+        },
+        "expires_at": { "type": ["integer", "null"] },
+        "is_expired": { "type": "boolean" },
+        "is_domain_match": { "type": "boolean" },
+        "is_valid": { "type": "boolean" },
+        "value_hmac_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "redacted_preview": {
+          "type": "string",
+          "pattern": "^\\[REDACTED:[0-9]+B:[0-9a-f]{8}\\]$"
+        },
+        "calibrated_confidence": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "validation_issues": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "source_span": {
+          "$ref": "#/$defs/sourceSpan"
+        }
+      }
+    }
+  }
+}
