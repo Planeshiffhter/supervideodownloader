@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.dev/contracts/own-06/com.aether.r13.r11_crdt_multiplayer_co_editing_presence.v1.schema.json",
+  "title": "R11 CRDT Multiplayer Co-Editing & Presence CloudEvent v1",
+  "description": "OWN-06 (contracts.collab.yjs.ws.v1) CloudEvent schema for Feature R13-F22 R11 CRDT Multiplayer Co-Editing & Presence thin adapter.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "tenantid",
+    "correlationid",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r11_crdt_multiplayer_co_editing_presence.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "owner",
+        "snapshot_id",
+        "doc_id",
+        "status",
+        "state_vector",
+        "operations",
+        "merged_state",
+        "presence",
+        "audit_checksum",
+        "degraded_fallback_used"
+      ],
+      "properties": {
+        "contract": {
+          "type": "string",
+          "const": "contracts.collab.yjs.ws.v1"
+        },
+        "owner": {
+          "type": "string",
+          "const": "R11"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "doc_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "synced",
+            "degraded_local_fallback",
+            "replayed"
+          ]
+        },
+        "state_vector": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/crdtOperation"
+          }
+        },
+        "merged_state": {
+          "type": "object"
+        },
+        "presence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/presenceEntry"
+          }
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/structuredErrorEnvelope"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "crdtOperation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "client_id",
+        "clock",
+        "key",
+        "value",
+        "deleted"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clock": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {},
+        "deleted": {
+          "type": "boolean"
+        },
+        "timestamp_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "presenceEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "client_id",
+        "user_id",
+        "cursor",
+        "status",
+        "updated_at",
+        "ttl_seconds"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "user_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cursor": {
+          "type": "object"
+        },
+        "selection": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "online",
+            "idle",
+            "away"
+          ]
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ttl_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "structuredErrorEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "retryable",
+        "degraded_fallback_used",
+        "correlation_id",
+        "details"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "const": "OWN06_PROVIDER_UNAVAILABLE"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "correlation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "details": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
