@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.internal/contracts/core-unique/com.aether.r13.zero_friction_importer_interactive_templates.v1.schema.json",
+  "title": "R13-F19 Zero-Friction Importer & Interactive Templates Event",
+  "description": "Core-Unique (internal.core.v1) CloudEvent contract for supervideodownloader Zero-Friction Importer and Progressive Disclosure Interactive Templates (CANONICAL-OWNER: R13, [SES-5]).",
+  "x-aether-contract": {
+    "feature_id": "R13-F19",
+    "owner": "R13",
+    "ownership_role": "CANONICAL-OWNER",
+    "tier": "Core-Unique",
+    "contract_version": "internal.core.v1",
+    "ses_profile": ["SES-1", "SES-2", "SES-3", "SES-5"],
+    "endpoint": "/api/v2/supervideodownloader/zero-friction-importer-interactive-templates",
+    "sqlite_entity": "supervideodownloader_onboarding_progress_f19",
+    "sla": {
+      "lcp_budget_ms": 1200,
+      "server_response_target_ms": 50,
+      "degraded_fallback_budget_ms": 500
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenantid",
+    "correlationid",
+    "contractversion",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/zero-friction-importer-interactive-templates"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.zero_friction_importer_interactive_templates.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "contractversion": {
+      "type": "string",
+      "const": "internal.core.v1"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "tenant_id",
+        "idempotency_key",
+        "status",
+        "action",
+        "audit_checksum",
+        "degraded_fallback_used",
+        "lcp_metadata",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "$ref": "#/$defs/OnboardingState"
+        },
+        "previous_status": {
+          "oneOf": [
+            { "$ref": "#/$defs/OnboardingState" },
+            { "type": "null" }
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": ["init", "advance", "skip", "back", "resume", "import", "instantiate_template"]
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "import_summary": {
+          "oneOf": [
+            { "$ref": "#/$defs/ImportSummary" },
+            { "type": "null" }
+          ]
+        },
+        "selected_template": {
+          "oneOf": [
+            { "$ref": "#/$defs/TemplateInstance" },
+            { "type": "null" }
+          ]
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "lcp_metadata": {
+          "$ref": "#/$defs/LcpPrerenderMetadata"
+        },
+        "error": {
+          "oneOf": [
+            { "$ref": "#/$defs/StructuredErrorEnvelope" },
+            { "type": "null" }
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "OnboardingState": {
+      "type": "string",
+      "enum": [
+        "WELCOME",
+        "IMPORT_SOURCE",
+        "TEMPLATE_SELECTED",
+        "PREFLIGHT_VERIFIED",
+        "COMPLETED"
+      ]
+    },
+    "ImportFormat": {
+      "type": "string",
+      "enum": ["idm_ef2", "aria2_input", "bookmark_html", "json", "csv"]
+    },
+    "ImportSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_format",
+        "accepted_count",
+        "rejected_count",
+        "duplicate_count",
+        "import_digest"
+      ],
+      "properties": {
+        "source_format": {
+          "$ref": "#/$defs/ImportFormat"
+        },
+        "accepted_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejected_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duplicate_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "import_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "TemplateInstance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "template_id",
+        "version",
+        "resolved_settings",
+        "source"
+      ],
+      "properties": {
+        "template_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resolved_settings": {
+          "type": "object"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["remote_registry", "offline_catalog"]
+        }
+      }
+    },
+    "LcpPrerenderMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lcp_budget_ms",
+        "estimated_lcp_ms",
+        "progressive_stage",
+        "critical_payload_bytes",
+        "next_recommended_action"
+      ],
+      "properties": {
+        "lcp_budget_ms": {
+          "type": "integer",
+          "const": 1200
+        },
+        "estimated_lcp_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1200
+        },
+        "progressive_stage": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "critical_payload_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "next_recommended_action": {
+          "type": "string"
+        }
+      }
+    },
+    "StructuredErrorEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "retryable",
+        "degraded_fallback_used",
+        "correlation_id",
+        "details"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "correlation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "details": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
