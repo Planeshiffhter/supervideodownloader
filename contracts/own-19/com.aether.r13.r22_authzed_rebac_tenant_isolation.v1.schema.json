@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.contracts/own-19/com.aether.r13.r22_authzed_rebac_tenant_isolation.v1.schema.json",
+  "title": "R13-F09 R22 Authzed ReBAC & Tenant Isolation CloudEvent v1",
+  "description": "CloudEvent schema for OWN-19 (contracts.auth.rebac.grpc.v1) thin-adapter authorization, relationship mutation, circuit-breaker degradation, and outbox replay events.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenantid",
+    "correlationid",
+    "contract",
+    "owner",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/r22-authzed-rebac-tenant-isolation"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r22_authzed_rebac_tenant_isolation.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "contract": {
+      "type": "string",
+      "const": "contracts.auth.rebac.grpc.v1"
+    },
+    "owner": {
+      "type": "string",
+      "const": "R22"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "tenant_id",
+        "status",
+        "degraded_fallback_used",
+        "audit_checksum"
+      ],
+      "properties": {
+        "incident_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": ["string", "null"],
+          "maxLength": 256
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "check_permission",
+            "write_relationships",
+            "incident_recorded",
+            "outbox_enqueued",
+            "outbox_replayed",
+            "circuit_state_changed"
+          ]
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ALLOWED",
+            "DENIED",
+            "COMMITTED",
+            "PENDING_OUTBOX",
+            "REPLAYED",
+            "DEGRADED",
+            "FAILED_CLOSED",
+            "OPEN",
+            "RECORDED"
+          ]
+        },
+        "resource_type": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "resource_id": {
+          "type": ["string", "null"],
+          "maxLength": 256
+        },
+        "permission": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "subject_id": {
+          "type": ["string", "null"],
+          "maxLength": 256
+        },
+        "zed_token": {
+          "type": ["string", "null"],
+          "maxLength": 256
+        },
+        "cache_hit": {
+          "type": "boolean"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "error_envelope": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "OWN19_PROVIDER_UNAVAILABLE"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "details": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}
