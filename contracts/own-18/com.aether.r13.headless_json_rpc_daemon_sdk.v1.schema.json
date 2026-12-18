@@ -1,0 +1,241 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.contracts/own-18/com.aether.r13.headless_json_rpc_daemon_sdk.v1.schema.json",
+  "title": "R13-F05 Headless JSON-RPC Daemon SDK CloudEvent v1",
+  "description": "OWN-18 canonical CloudEvent schema for R13-F05 Headless JSON-RPC Daemon SDK (contracts.download.rpc.v1 + contracts.email.extract.v1, frozen Q2-27, P8 isolated legal/payment entity).",
+  "x-canonical-owner": "R13",
+  "x-contract-owner": "OWN-18",
+  "x-contract-refs": [
+    "contracts.download.rpc.v1",
+    "contracts.email.extract.v1"
+  ],
+  "x-frozen-quarter": "Q2-27",
+  "x-entity-isolation": "P8",
+  "x-endpoint": "/api/v2/supervideodownloader/headless-json-rpc-daemon-sdk",
+  "x-sqlite-entity": "supervideodownloader_core_f05_state_f05",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "tenantid",
+    "correlationid",
+    "schemaversion",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/headless-json-rpc-daemon-sdk"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.headless_json_rpc_daemon_sdk.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "schemaversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_id",
+        "tenant_id",
+        "idempotency_key",
+        "method",
+        "status",
+        "audit_checksum",
+        "previous_checksum",
+        "policy_decision",
+        "signature_verified",
+        "degraded_fallback_used",
+        "contract_refs",
+        "frozen_quarter",
+        "entity_isolation"
+      ],
+      "properties": {
+        "record_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "aria2.addUri",
+            "gd3.submitJob",
+            "gd3.getStatus",
+            "gd3.pauseJob",
+            "gd3.verifyAuditChain"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ACCEPTED",
+            "QUEUED",
+            "RUNNING",
+            "PAUSED",
+            "COMPLETED",
+            "DEGRADED_FALLBACK",
+            "DENIED",
+            "FAILED"
+          ]
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "previous_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "policy_decision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "allowed",
+            "evaluated_nodes",
+            "denied_reasons",
+            "latency_ms",
+            "cache_hit",
+            "policy_digest"
+          ],
+          "properties": {
+            "allowed": {
+              "type": "boolean"
+            },
+            "evaluated_nodes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "denied_reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "latency_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "cache_hit": {
+              "type": "boolean"
+            },
+            "policy_digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        "signature_verified": {
+          "type": "boolean"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "provider_error": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "OWN18_PROVIDER_UNAVAILABLE"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "details": {
+              "type": "object"
+            }
+          }
+        },
+        "contract_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "contracts.download.rpc.v1",
+              "contracts.email.extract.v1"
+            ]
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true
+        },
+        "frozen_quarter": {
+          "type": "string",
+          "const": "Q2-27"
+        },
+        "entity_isolation": {
+          "type": "string",
+          "const": "P8"
+        }
+      }
+    }
+  }
+}
