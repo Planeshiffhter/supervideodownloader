@@ -1,0 +1,366 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.dev/contracts/own-14/com.aether.r13.r07_telemetry_error_usage_metering_hook.v1.schema.json",
+  "title": "R07 Telemetry, Error & Usage Metering Hook CloudEvent v1",
+  "description": "OWN-14 CloudEvent schema for R13-F11 (contracts.telemetry.otel.v1) carrying adaptive head+tail sampling decisions, metered usage, and per-tenant sliding SLO window snapshots.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "tenantid",
+    "correlationid",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/r07-telemetry-error-usage-metering-hook"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r07_telemetry_error_usage_metering_hook.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "dataschema": {
+      "type": "string",
+      "const": "https://aether.dev/contracts/own-14/com.aether.r13.r07_telemetry_error_usage_metering_hook.v1.schema.json"
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "window_id",
+        "tenant_id",
+        "contract",
+        "owner",
+        "feature_id",
+        "status",
+        "sampling_decision",
+        "span",
+        "slo_window",
+        "degraded_fallback_used",
+        "audit_checksum"
+      ],
+      "properties": {
+        "window_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contract": {
+          "type": "string",
+          "const": "contracts.telemetry.otel.v1"
+        },
+        "owner": {
+          "type": "string",
+          "const": "R07"
+        },
+        "feature_id": {
+          "type": "string",
+          "const": "R13-F11"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "RECORDED",
+            "DEGRADED_BUFFERED",
+            "FLUSHED",
+            "WINDOW_CLOSED"
+          ]
+        },
+        "sampling_decision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sampled",
+            "policy_reason",
+            "head_sample_rate",
+            "trace_id",
+            "hash_bucket"
+          ],
+          "properties": {
+            "sampled": {
+              "type": "boolean"
+            },
+            "policy_reason": {
+              "type": "string",
+              "enum": [
+                "TAIL_ERROR",
+                "TAIL_HIGH_LATENCY",
+                "TAIL_COST_ANOMALY",
+                "HEAD_BASELINE",
+                "HEAD_DROPPED"
+              ]
+            },
+            "head_sample_rate": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "trace_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "hash_bucket": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            }
+          }
+        },
+        "span": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "trace_id",
+            "span_id",
+            "operation_name",
+            "status",
+            "duration_ms",
+            "usage_cost_usd",
+            "metered_bytes",
+            "metered_tokens",
+            "metered_requests",
+            "error_code",
+            "attributes",
+            "recorded_at"
+          ],
+          "properties": {
+            "trace_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "span_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "operation_name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "OK",
+                "ERROR",
+                "UNSET"
+              ]
+            },
+            "duration_ms": {
+              "type": "number",
+              "minimum": 0.0
+            },
+            "usage_cost_usd": {
+              "type": "number",
+              "minimum": 0.0
+            },
+            "metered_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "metered_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "metered_requests": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "attributes": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "recorded_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "slo_window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "window_id",
+            "tenant_id",
+            "window_start",
+            "window_end",
+            "window_seconds",
+            "total_requests",
+            "error_requests",
+            "error_rate",
+            "slo_target_availability",
+            "error_budget_burn_rate",
+            "p95_latency_ms",
+            "total_metered_bytes",
+            "total_metered_tokens",
+            "total_metered_requests",
+            "total_usage_cost_usd",
+            "sampled_spans",
+            "preserved_anomaly_spans"
+          ],
+          "properties": {
+            "window_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tenant_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "window_start": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "window_end": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "window_seconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "total_requests": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "error_requests": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "error_rate": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "slo_target_availability": {
+              "type": "number",
+              "exclusiveMinimum": 0.0,
+              "exclusiveMaximum": 1.0
+            },
+            "error_budget_burn_rate": {
+              "type": "number",
+              "minimum": 0.0
+            },
+            "p95_latency_ms": {
+              "type": "number",
+              "minimum": 0.0
+            },
+            "total_metered_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total_metered_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total_metered_requests": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total_usage_cost_usd": {
+              "type": "number",
+              "minimum": 0.0
+            },
+            "sampled_spans": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "preserved_anomaly_spans": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "error": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "OWN14_PROVIDER_UNAVAILABLE"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "details": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}
