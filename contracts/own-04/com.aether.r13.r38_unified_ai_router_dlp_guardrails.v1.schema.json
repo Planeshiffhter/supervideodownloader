@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.aether.internal/own-04/com.aether.r13.r38_unified_ai_router_dlp_guardrails.v1.schema.json",
+  "title": "R38 Unified AI Router & DLP Guardrails CloudEvent v1",
+  "description": "OWN-04 CloudEvent schema for R13-F10 thin adapter over R38 contracts.ai.router.openai.v1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenantid",
+    "correlationid",
+    "contract",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r38_unified_ai_router_dlp_guardrails.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "minLength": 20
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "contract": {
+      "type": "string",
+      "const": "contracts.ai.router.openai.v1"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trace_id",
+        "tenant_id",
+        "idempotency_key",
+        "status",
+        "selected_model",
+        "selected_endpoint",
+        "pareto_frontier_models",
+        "router_overhead_ms",
+        "degraded_fallback_used",
+        "dlp",
+        "audit_checksum"
+      ],
+      "properties": {
+        "trace_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "COMPLETED",
+            "BLOCKED_BY_DLP",
+            "DEGRADED_FALLBACK",
+            "FAILED"
+          ]
+        },
+        "selected_model": {
+          "type": ["string", "null"]
+        },
+        "selected_endpoint": {
+          "type": ["string", "null"]
+        },
+        "pareto_frontier_models": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "router_overhead_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "dlp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "policy",
+            "action_taken",
+            "findings_count",
+            "categories_detected",
+            "pre_dispatch_findings",
+            "post_response_findings"
+          ],
+          "properties": {
+            "policy": {
+              "type": "string",
+              "enum": ["REDACT", "BLOCK"]
+            },
+            "action_taken": {
+              "type": "string",
+              "enum": ["ALLOW", "REDACTED", "BLOCKED"]
+            },
+            "findings_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "categories_detected": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "EMAIL",
+                  "CREDIT_CARD",
+                  "SSN",
+                  "BEARER_TOKEN",
+                  "API_KEY",
+                  "PRIVATE_KEY"
+                ]
+              }
+            },
+            "pre_dispatch_findings": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "post_response_findings": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "error_code": {
+          "type": ["string", "null"]
+        }
+      }
+    }
+  }
+}
