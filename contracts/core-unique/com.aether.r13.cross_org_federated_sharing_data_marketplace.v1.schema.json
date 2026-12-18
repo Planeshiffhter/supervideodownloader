@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.internal/contracts/core-unique/com.aether.r13.cross_org_federated_sharing_data_marketplace.v1.schema.json",
+  "title": "Aether R13-F37 Cross-Org Federated Sharing & Data Marketplace CloudEvent v1",
+  "description": "CloudEvents 1.0 schema for Super Video Downloader R13-F37 Cross-Org Federated Sharing & Data Marketplace events.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "correlationid",
+    "tenantid",
+    "integrityhash",
+    "signature",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "format": "uri-reference",
+      "const": "urn:aether:r13:supervideodownloader:cross-org-federation"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.cross_org_federated_sharing_data_marketplace.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "integrityhash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "SHA-256 hex digest of the canonical JSON serialization of data."
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "HMAC-SHA256 hex signature over the envelope header fields and integrityhash."
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_kind",
+        "feature_id",
+        "owner",
+        "tenant_id",
+        "degraded_mode",
+        "details"
+      ],
+      "properties": {
+        "event_kind": {
+          "type": "string",
+          "enum": [
+            "handshake_completed",
+            "listing_published",
+            "share_granted",
+            "share_revoked",
+            "access_verified",
+            "fallback_triggered"
+          ]
+        },
+        "feature_id": {
+          "type": "string",
+          "const": "R13-F37"
+        },
+        "owner": {
+          "type": "string",
+          "const": "R13"
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "peer_org_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "link_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "listing_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "grant_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "negotiation_latency_ms": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "degraded_mode": {
+          "type": "boolean"
+        },
+        "error_code": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "details": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
