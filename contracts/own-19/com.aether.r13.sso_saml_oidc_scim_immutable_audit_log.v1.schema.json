@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.contracts/own-19/com.aether.r13.sso_saml_oidc_scim_immutable_audit_log.v1.schema.json",
+  "title": "OWN-19 SSO (SAML/OIDC), SCIM & Immutable Audit Log CloudEvent v1",
+  "description": "CloudEvents v1.0 schema for Feature R13-F27 (THIN-ADAPTER, Owner R22, OWN-19 contracts.auth.rebac.grpc.v1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "tenantid",
+    "correlationid",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/sso-saml-oidc-scim-immutable-audit-log"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.sso_saml_oidc_scim_immutable_audit_log.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_ref",
+        "owner",
+        "feature_id",
+        "operation",
+        "tenant_id",
+        "actor_id",
+        "status",
+        "audit_entry_hash",
+        "audit_prev_hash",
+        "degraded_fallback_used",
+        "propagation_latency_ms"
+      ],
+      "properties": {
+        "contract_ref": {
+          "type": "string",
+          "const": "contracts.auth.rebac.grpc.v1"
+        },
+        "owner": {
+          "type": "string",
+          "const": "R22"
+        },
+        "feature_id": {
+          "type": "string",
+          "const": "R13-F27"
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "SSO_OIDC_VERIFY",
+            "SSO_SAML_VERIFY",
+            "SCIM_PUT",
+            "SCIM_PATCH",
+            "SCIM_DELETE",
+            "AUDIT_VERIFY"
+          ]
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "SYNCED",
+            "VERIFIED",
+            "REJECTED",
+            "DEGRADED_STAGED",
+            "FAILED"
+          ]
+        },
+        "sync_id": {
+          "type": ["string", "null"]
+        },
+        "scim_resource_type": {
+          "type": ["string", "null"],
+          "enum": ["User", "Users", "Group", "Groups", null]
+        },
+        "tuples_added": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.:-]+#[a-zA-Z0-9_.:-]+@[a-zA-Z0-9_.:-]+$"
+          },
+          "default": []
+        },
+        "tuples_removed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.:-]+#[a-zA-Z0-9_.:-]+@[a-zA-Z0-9_.:-]+$"
+          },
+          "default": []
+        },
+        "sso_protocol": {
+          "type": ["string", "null"],
+          "enum": ["oidc", "saml", null]
+        },
+        "idp_issuer": {
+          "type": ["string", "null"]
+        },
+        "mapped_roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": []
+        },
+        "audit_entry_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "audit_prev_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "propagation_latency_ms": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
