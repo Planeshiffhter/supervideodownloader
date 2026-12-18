@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.local/contracts/own-18/com.aether.r13.bandwidth_shaping_proxy_mesh_r28.v1.schema.json",
+  "title": "R13-F06 Bandwidth Shaping & Proxy Mesh (R28) CloudEvent v1",
+  "description": "CloudEvent contract for supervideodownloader Feature R13-F06 Bandwidth Shaping & Proxy Mesh (R28), governed by OWN-18 (contracts.download.rpc.v1 + contracts.email.extract.v1, frozen Q2-27) under P8 legal/payment entity isolation.",
+  "x-canonical-owner": "R13",
+  "x-feature-id": "R13-F06",
+  "x-contract-owner": "OWN-18",
+  "x-contract-refs": [
+    "contracts.download.rpc.v1",
+    "contracts.email.extract.v1"
+  ],
+  "x-frozen-cycle": "Q2-27",
+  "x-entity-isolation": "P8",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/bandwidth-shaping-proxy-mesh-r28"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.bandwidth_shaping_proxy_mesh_r28.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "dataschema": {
+      "type": "string",
+      "const": "https://aether.local/contracts/own-18/com.aether.r13.bandwidth_shaping_proxy_mesh_r28.v1.schema.json"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "record_id",
+        "tenant_id",
+        "idempotency_key",
+        "status",
+        "target_url",
+        "selected_proxy_id",
+        "selected_proxy_url",
+        "allocated_bytes_per_sec",
+        "burst_bytes",
+        "rrf_score",
+        "spilled_to_disk",
+        "degraded_fallback_used",
+        "audit_checksum",
+        "correlation_id",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "1.0"
+        },
+        "record_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "SHAPING",
+            "COMPLETED",
+            "DEGRADED_FALLBACK",
+            "FAILED"
+          ]
+        },
+        "target_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "selected_proxy_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selected_proxy_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allocated_bytes_per_sec": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "burst_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rrf_score": {
+          "type": "number",
+          "minimum": 0
+        },
+        "spilled_to_disk": {
+          "type": "boolean"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "correlation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}
