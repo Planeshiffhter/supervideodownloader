@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.core/schemas/core-unique/com.aether.r13.full_i18n_rtl_regional_compliance_pack.v1.schema.json",
+  "title": "Full i18n, RTL & Regional Compliance Pack CloudEvent v1",
+  "description": "Core-Unique CloudEvent contract for SuperVideoDownloader Feature R13-F33 (Full i18n, RTL & Regional Compliance Pack).",
+  "x-feature-id": "R13-F33",
+  "x-owner": "R13",
+  "x-ownership-mode": "CANONICAL-OWNER",
+  "x-contract-tier": "Core-Unique",
+  "x-contract-version": "internal.core.v1",
+  "x-dependencies": [],
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "correlation_id",
+    "tenant_id",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/supervideodownloader/r13-f33/i18n-compliance"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.full_i18n_rtl_regional_compliance_pack.v1"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bundle_id",
+        "locale",
+        "fallback_chain",
+        "direction",
+        "is_rtl",
+        "logical_css_metadata",
+        "region",
+        "compliance_pack",
+        "message_count",
+        "gzip_bytes",
+        "sla_compliant",
+        "audit_checksum",
+        "degraded_fallback_used",
+        "status"
+      ],
+      "properties": {
+        "bundle_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "locale": {
+          "type": "string",
+          "pattern": "^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?(-[A-Za-z0-9]{4,8})*$"
+        },
+        "fallback_chain": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 2
+          }
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["ltr", "rtl"]
+        },
+        "is_rtl": {
+          "type": "boolean"
+        },
+        "logical_css_metadata": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "direction",
+            "is_rtl",
+            "writing_mode",
+            "text_align_start",
+            "text_align_end",
+            "margin_inline_start",
+            "margin_inline_end",
+            "mirror_directional_icons"
+          ],
+          "properties": {
+            "direction": {
+              "type": "string",
+              "enum": ["ltr", "rtl"]
+            },
+            "is_rtl": {
+              "type": "boolean"
+            },
+            "writing_mode": {
+              "type": "string",
+              "const": "horizontal-tb"
+            },
+            "text_align_start": {
+              "type": "string",
+              "enum": ["left", "right"]
+            },
+            "text_align_end": {
+              "type": "string",
+              "enum": ["left", "right"]
+            },
+            "margin_inline_start": {
+              "type": "string",
+              "enum": ["margin-left", "margin-right"]
+            },
+            "margin_inline_end": {
+              "type": "string",
+              "enum": ["margin-left", "margin-right"]
+            },
+            "mirror_directional_icons": {
+              "type": "boolean"
+            }
+          }
+        },
+        "region": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16
+        },
+        "compliance_pack": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "framework",
+            "region",
+            "consent_required",
+            "explicit_opt_in",
+            "data_retention_days",
+            "right_to_erasure",
+            "data_localization_required",
+            "dpo_contact_required",
+            "cookie_banner_mode",
+            "age_of_consent"
+          ],
+          "properties": {
+            "framework": {
+              "type": "string",
+              "enum": ["GDPR", "DPDP-IN", "CCPA", "LGPD", "DEFAULT"]
+            },
+            "region": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16
+            },
+            "consent_required": {
+              "type": "boolean"
+            },
+            "explicit_opt_in": {
+              "type": "boolean"
+            },
+            "data_retention_days": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "right_to_erasure": {
+              "type": "boolean"
+            },
+            "data_localization_required": {
+              "type": "boolean"
+            },
+            "dpo_contact_required": {
+              "type": "boolean"
+            },
+            "cookie_banner_mode": {
+              "type": "string",
+              "minLength": 1
+            },
+            "age_of_consent": {
+              "type": "integer",
+              "minimum": 13,
+              "maximum": 21
+            }
+          }
+        },
+        "message_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gzip_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15359
+        },
+        "sla_compliant": {
+          "type": "boolean"
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["compiled", "degraded_fallback", "deleted"]
+        }
+      }
+    }
+  }
+}
