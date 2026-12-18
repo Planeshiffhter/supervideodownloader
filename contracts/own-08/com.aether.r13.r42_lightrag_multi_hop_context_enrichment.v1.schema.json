@@ -1,0 +1,228 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.dev/schemas/own-08/com.aether.r13.r42_lightrag_multi_hop_context_enrichment.v1.schema.json",
+  "title": "R42 LightRAG Multi-Hop Context Enrichment CloudEvent (OWN-08)",
+  "description": "CloudEvent v1.0 schema for Feature R13-F28 (R42 LightRAG Multi-Hop Context Enrichment, contract contracts.rag.graph.http.v1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenantid",
+    "correlationid",
+    "idempotencykey",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string",
+      "const": "/supervideodownloader/r42-lightrag-multi-hop-context-enrichment"
+    },
+    "type": {
+      "const": "com.aether.r13.r42_lightrag_multi_hop_context_enrichment.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "idempotencykey": {
+      "type": "string",
+      "minLength": 1
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "owner",
+        "owner_domain",
+        "feature_id",
+        "operation",
+        "tenant_id",
+        "entity_id",
+        "status",
+        "degraded_fallback_used",
+        "latency_ms",
+        "audit_checksum",
+        "entities_extracted",
+        "edges_extracted",
+        "hops_traversed",
+        "results"
+      ],
+      "properties": {
+        "contract": {
+          "const": "contracts.rag.graph.http.v1"
+        },
+        "owner": {
+          "const": "R42"
+        },
+        "owner_domain": {
+          "const": "OWN-08"
+        },
+        "feature_id": {
+          "const": "R13-F28"
+        },
+        "operation": {
+          "type": "string",
+          "enum": ["ingest", "query", "sync"]
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entity_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "degraded_fallback", "failed"]
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "entities_extracted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edges_extracted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hops_traversed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "entity_id",
+              "label",
+              "entity_type",
+              "local_score",
+              "global_score",
+              "rrf_score",
+              "hop_distance",
+              "path"
+            ],
+            "properties": {
+              "entity_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "entity_type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "local_score": {
+                "type": "number",
+                "minimum": 0
+              },
+              "global_score": {
+                "type": "number",
+                "minimum": 0
+              },
+              "rrf_score": {
+                "type": "number",
+                "minimum": 0
+              },
+              "hop_distance": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2
+              },
+              "path": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            }
+          }
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "code",
+                "retryable",
+                "degraded_fallback_used",
+                "correlation_id",
+                "details"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "retryable": {
+                  "type": "boolean"
+                },
+                "degraded_fallback_used": {
+                  "type": "boolean"
+                },
+                "correlation_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "details": {
+                  "type": "object"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
