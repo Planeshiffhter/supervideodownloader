@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.dev/contracts/own-19/com.aether.r13.r08_zero_knowledge_e2ee_sensitive_vault_mode.v1.schema.json",
+  "title": "R08 Zero-Knowledge E2EE Sensitive Vault Mode CloudEvent v1",
+  "description": "OWN-19 (contracts.auth.rebac.grpc.v1) CloudEvent contract for R13-F18 R08 Zero-Knowledge E2EE Sensitive Vault Mode in supervideodownloader. Enforces strict client-side E2EE with zero plaintext or decryption key material.",
+  "type": "object",
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenant_id",
+    "correlation_id",
+    "data"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/api/v2/supervideodownloader/r08-zero-knowledge-e2ee-sensitive-vault-mode"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.r08_zero_knowledge_e2ee_sensitive_vault_mode.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tenant_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$"
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "feature_id",
+        "owner",
+        "contract_id",
+        "grpc_contract",
+        "operation",
+        "status",
+        "audit_checksum",
+        "degraded_fallback_used"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "feature_id": {
+          "type": "string",
+          "const": "R13-F18"
+        },
+        "owner": {
+          "type": "string",
+          "const": "R08"
+        },
+        "contract_id": {
+          "type": "string",
+          "const": "OWN-19"
+        },
+        "grpc_contract": {
+          "type": "string",
+          "const": "contracts.auth.rebac.grpc.v1"
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "vault.store",
+            "vault.retrieve",
+            "rebac.check",
+            "rebac.tuple_write",
+            "vault.error"
+          ]
+        },
+        "record_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "STORED",
+            "RETRIEVED",
+            "ALLOWED",
+            "DENIED",
+            "DEGRADED_ALLOWED",
+            "DEGRADED_DENIED",
+            "REJECTED",
+            "FAILED_CLOSED"
+          ]
+        },
+        "wrap_algorithm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "X25519-XChaCha20-Poly1305",
+            "AES-256-GCM-HKDF",
+            null
+          ]
+        },
+        "aad_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "envelope_integrity_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "zed_token": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "rebac_decision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "ALLOW",
+            "DENY",
+            null
+          ]
+        },
+        "cache_hit": {
+          "type": "boolean"
+        },
+        "decision_latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        }
+      }
+    }
+  }
+}
