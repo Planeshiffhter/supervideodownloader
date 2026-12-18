@@ -1,0 +1,305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.aether.internal/col-23/contracts.platform.sdk.p1_p8.v1.schema.json",
+  "title": "Aether Platform SDK Contract (COL-23: P1-P8 / R13-F40)",
+  "description": "Strict JSON Schema draft 2020-12 contract for @aether/r13-download-sdk PlatformAdapter.bootstrap, P8 Aether Edge & Geo Suite workflow stages (R28 -> R25 -> R13 -> R31 -> R32 -> R03), CloudEvents 1.0 com.aether.r13.final_platform_integration_p8_aether_edge_geo_su.v1, and OWNxx_PROVIDER_UNAVAILABLE standalone fallback envelopes.",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/BootstrapRequest" },
+    { "$ref": "#/$defs/BootstrapResponse" },
+    { "$ref": "#/$defs/WorkflowRequest" },
+    { "$ref": "#/$defs/WorkflowResponse" },
+    { "$ref": "#/$defs/CloudEventR13P8" },
+    { "$ref": "#/$defs/FallbackEnvelope" }
+  ],
+  "$defs": {
+    "TraceParent": {
+      "type": "string",
+      "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+    },
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "OwnerUnavailableCode": {
+      "type": "string",
+      "pattern": "^OWN[0-9]{2}_PROVIDER_UNAVAILABLE$"
+    },
+    "IntegrationBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tenant_id",
+        "platform_id",
+        "binding_status",
+        "zed_token",
+        "updated_at"
+      ],
+      "properties": {
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "platform_id": { "type": "string", "const": "P8" },
+        "binding_status": {
+          "type": "string",
+          "enum": ["active", "degraded_standalone", "suspended"]
+        },
+        "zed_token": { "type": "string", "minLength": 1 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "BillingRollover": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plan_code",
+        "plan_name",
+        "monthly_usd_per_seat",
+        "currency",
+        "primary_seats",
+        "secondary_seats",
+        "secondary_seat_fee_usd",
+        "l1_to_l2_credit_rollover_pct",
+        "l1_credit_input_usd",
+        "rollover_applied_usd",
+        "remaining_credit_usd",
+        "net_monthly_usd",
+        "scoped_secondary_repos"
+      ],
+      "properties": {
+        "plan_code": {
+          "type": "string",
+          "enum": ["aether_pro", "aether_command_enterprise"]
+        },
+        "plan_name": {
+          "type": "string",
+          "enum": ["Aether Pro", "Aether Command Enterprise"]
+        },
+        "monthly_usd_per_seat": {
+          "type": "integer",
+          "enum": [69, 249]
+        },
+        "currency": { "type": "string", "const": "USD" },
+        "primary_seats": { "type": "integer", "minimum": 1 },
+        "secondary_seats": { "type": "integer", "minimum": 0 },
+        "secondary_seat_fee_usd": { "type": "integer", "const": 0 },
+        "l1_to_l2_credit_rollover_pct": { "type": "integer", "const": 100 },
+        "l1_credit_input_usd": { "type": "number", "minimum": 0 },
+        "rollover_applied_usd": { "type": "number", "minimum": 0 },
+        "remaining_credit_usd": { "type": "number", "minimum": 0 },
+        "net_monthly_usd": { "type": "number", "minimum": 0 },
+        "scoped_secondary_repos": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^R[0-9]{2}$" },
+          "minItems": 1
+        }
+      }
+    },
+    "BootstrapRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["oidc_token"],
+      "properties": {
+        "oidc_token": { "type": "string", "minLength": 16 },
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "primary_seats": { "type": "integer", "minimum": 1 },
+        "secondary_seats": { "type": "integer", "minimum": 0 },
+        "l1_credit_usd": { "type": "number", "minimum": 0 }
+      }
+    },
+    "BootstrapResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sdk_package",
+        "contract_id",
+        "platform_id",
+        "platform_name",
+        "standalone_ready",
+        "binding",
+        "claims",
+        "billing"
+      ],
+      "properties": {
+        "sdk_package": { "type": "string", "const": "@aether/r13-download-sdk" },
+        "contract_id": { "type": "string", "const": "contracts.platform.sdk.p1_p8.v1" },
+        "platform_id": { "type": "string", "const": "P8" },
+        "platform_name": { "type": "string", "const": "Aether Edge & Geo Suite" },
+        "standalone_ready": { "type": "boolean", "const": true },
+        "binding": { "$ref": "#/$defs/IntegrationBinding" },
+        "claims": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sub", "tenant_id", "platform_id", "repo_scopes", "zed_token"],
+          "properties": {
+            "sub": { "type": "string", "minLength": 1 },
+            "tenant_id": { "type": "string", "minLength": 1 },
+            "platform_id": { "type": "string", "const": "P8" },
+            "repo_scopes": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^R[0-9]{2}$" },
+              "contains": { "const": "R13" }
+            },
+            "zed_token": { "type": "string", "minLength": 1 }
+          }
+        },
+        "billing": { "$ref": "#/$defs/BillingRollover" }
+      }
+    },
+    "FallbackEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "error_code",
+        "service_id",
+        "service_name",
+        "standalone_mode",
+        "fallback_latency_ms",
+        "reason",
+        "circuit_state",
+        "attempts",
+        "local_result",
+        "timestamp"
+      ],
+      "properties": {
+        "error_code": { "$ref": "#/$defs/OwnerUnavailableCode" },
+        "service_id": { "type": "string", "minLength": 2 },
+        "service_name": { "type": "string", "minLength": 1 },
+        "standalone_mode": { "type": "boolean", "const": true },
+        "fallback_latency_ms": { "type": "number", "minimum": 0, "maximum": 500 },
+        "reason": { "type": "string", "minLength": 1 },
+        "circuit_state": { "type": "string", "enum": ["closed", "open", "half_open"] },
+        "attempts": { "type": "integer", "minimum": 0 },
+        "local_result": { "type": "object" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      }
+    },
+    "WorkflowRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["media_url"],
+      "properties": {
+        "media_url": { "type": "string", "minLength": 1 },
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "connections": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "region": { "type": "string", "minLength": 1 },
+        "geo_coordinates": {
+          "type": "object",
+          "required": ["lat", "lon"],
+          "properties": {
+            "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+            "lon": { "type": "number", "minimum": -180, "maximum": 180 }
+          }
+        },
+        "alert_channel": { "type": "string", "minLength": 1 },
+        "l1_credit_usd": { "type": "number", "minimum": 0 }
+      }
+    },
+    "WorkflowStageResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "service_id",
+        "stage_key",
+        "stage_name",
+        "ok",
+        "degraded",
+        "latency_ms",
+        "output"
+      ],
+      "properties": {
+        "service_id": {
+          "type": "string",
+          "enum": ["R28", "R25", "R13", "R31", "R32", "R03"]
+        },
+        "stage_key": {
+          "type": "string",
+          "enum": [
+            "egress",
+            "edge_email_otp",
+            "media_acquisition",
+            "hls_proxy_qa",
+            "geospatial_command",
+            "automated_alerting"
+          ]
+        },
+        "stage_name": { "type": "string", "minLength": 1 },
+        "ok": { "type": "boolean" },
+        "degraded": { "type": "boolean" },
+        "latency_ms": { "type": "number", "minimum": 0 },
+        "output": { "type": "object" },
+        "fallback_envelope": { "$ref": "#/$defs/FallbackEnvelope" }
+      }
+    },
+    "CloudEventR13P8": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "specversion",
+        "id",
+        "source",
+        "type",
+        "time",
+        "datacontenttype",
+        "traceparent",
+        "datasha256",
+        "tenantid",
+        "platformid",
+        "hopoverheadms",
+        "data"
+      ],
+      "properties": {
+        "specversion": { "type": "string", "const": "1.0" },
+        "id": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "type": {
+          "type": "string",
+          "const": "com.aether.r13.final_platform_integration_p8_aether_edge_geo_su.v1"
+        },
+        "time": { "type": "string", "format": "date-time" },
+        "datacontenttype": { "type": "string", "const": "application/json" },
+        "subject": { "type": "string", "minLength": 1 },
+        "traceparent": { "$ref": "#/$defs/TraceParent" },
+        "tracestate": { "type": "string" },
+        "datasha256": { "$ref": "#/$defs/Sha256Hex" },
+        "tenantid": { "type": "string", "minLength": 1 },
+        "platformid": { "type": "string", "const": "P8" },
+        "hopoverheadms": { "type": "number", "minimum": 0, "maximum": 25 },
+        "data": { "type": "object" }
+      }
+    },
+    "WorkflowResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workflow_id",
+        "tenant_id",
+        "platform_id",
+        "status",
+        "standalone_fallback_active",
+        "total_latency_ms",
+        "traceparent",
+        "tracestate",
+        "stages",
+        "cloudevent",
+        "billing"
+      ],
+      "properties": {
+        "workflow_id": { "type": "string", "minLength": 1 },
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "platform_id": { "type": "string", "const": "P8" },
+        "status": { "type": "string", "enum": ["completed", "degraded_standalone"] },
+        "standalone_fallback_active": { "type": "boolean" },
+        "total_latency_ms": { "type": "number", "minimum": 0 },
+        "traceparent": { "$ref": "#/$defs/TraceParent" },
+        "tracestate": { "type": "string" },
+        "stages": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": { "$ref": "#/$defs/WorkflowStageResult" }
+        },
+        "cloudevent": { "$ref": "#/$defs/CloudEventR13P8" },
+        "billing": { "$ref": "#/$defs/BillingRollover" }
+      }
+    }
+  }
+}
