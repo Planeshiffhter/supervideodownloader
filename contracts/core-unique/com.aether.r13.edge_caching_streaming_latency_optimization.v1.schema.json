@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.aether.internal/core-unique/com.aether.r13.edge_caching_streaming_latency_optimization.v1.schema.json",
+  "title": "R13-F21 Edge Caching, Streaming & Latency Optimization CloudEvent v1",
+  "description": "Core-Unique (internal.core.v1, [SES-5]) CloudEvent contract owned canonically by R13 (supervideodownloader) for edge caching, singleflight request coalescing, adaptive tenant-isolated LRU+SWR, SSE streaming, and P95 latency optimization benchmark runs.",
+  "x-aether-feature-id": "R13-F21",
+  "x-aether-owner": "R13",
+  "x-aether-canonical-owner": true,
+  "x-aether-contract-tier": "Core-Unique",
+  "x-aether-contract-version": "internal.core.v1",
+  "x-aether-service": "supervideodownloader",
+  "x-aether-endpoint": "/api/v2/supervideodownloader/edge-caching-streaming-latency-optimization",
+  "x-aether-sqlite-entity": "supervideodownloader_perf_benchmark_runs_f21",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "datacontenttype",
+    "time",
+    "subject",
+    "tenantid",
+    "correlationid",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "string",
+      "const": "/supervideodownloader/r13-f21/edge-caching-streaming-latency-optimization"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.edge_caching_streaming_latency_optimization.v1"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "tenant_id",
+        "idempotency_key",
+        "status",
+        "origin_url",
+        "cache_key",
+        "cache_source",
+        "singleflight_coalesced",
+        "degraded_fallback_used",
+        "sla_met",
+        "metrics",
+        "audit_checksum"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "degraded", "failed"]
+        },
+        "origin_url": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1
+        },
+        "cache_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "cache_source": {
+          "type": "string",
+          "enum": [
+            "lru_fresh",
+            "lru_swr",
+            "edge_redis",
+            "origin",
+            "singleflight_shared",
+            "stale_cache",
+            "local_deterministic_fallback"
+          ]
+        },
+        "singleflight_coalesced": {
+          "type": "boolean"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "sla_met": {
+          "type": "boolean"
+        },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "baseline_p95_ms",
+            "optimized_p95_ms",
+            "p95_latency_reduction_pct",
+            "hit_ratio",
+            "coalesced_requests",
+            "origin_fetches",
+            "stale_hits",
+            "evictions",
+            "fallback_latency_ms"
+          ],
+          "properties": {
+            "baseline_p95_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "optimized_p95_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "p95_latency_reduction_pct": {
+              "type": "number",
+              "maximum": 100
+            },
+            "hit_ratio": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "coalesced_requests": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "origin_fetches": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "stale_hits": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "evictions": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fallback_latency_ms": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 500
+            }
+          }
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "error": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "CORE_PROVIDER_UNAVAILABLE"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "details": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}
