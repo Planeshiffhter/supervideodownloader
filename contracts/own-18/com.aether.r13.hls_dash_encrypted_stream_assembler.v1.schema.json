@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aether.local/contracts/own-18/com.aether.r13.hls_dash_encrypted_stream_assembler.v1.schema.json",
+  "title": "OWN-18 HLS/DASH Encrypted Stream Assembler CloudEvent v1",
+  "description": "CloudEvents 1.0 schema for R13-F03 HLS/DASH Encrypted Stream Assembler state transitions and compacted snapshots.",
+  "x-canonical-owner": "R13",
+  "x-own-id": "OWN-18",
+  "x-contracts": [
+    "contracts.download.rpc.v1",
+    "contracts.email.extract.v1"
+  ],
+  "x-frozen-release": "Q2-27",
+  "x-legal-entity-isolation": "P8",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "subject",
+    "tenantid",
+    "correlationid",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string",
+      "const": "/supervideodownloader/r13-f03/hls-dash-encrypted-stream-assembler"
+    },
+    "type": {
+      "type": "string",
+      "const": "com.aether.r13.hls_dash_encrypted_stream_assembler.v1"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "datacontenttype": {
+      "type": "string",
+      "const": "application/json"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tenantid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "correlationid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "job_id",
+        "tenant_id",
+        "idempotency_key",
+        "manifest_format",
+        "manifest_url",
+        "status",
+        "lamport_ts",
+        "vector_clock",
+        "total_segments",
+        "assembled_segments",
+        "total_bytes",
+        "assembled_digest",
+        "degraded_fallback_used",
+        "audit_checksum",
+        "compacted_at",
+        "segment_digests"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "1.0"
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "manifest_format": {
+          "type": "string",
+          "enum": [
+            "hls",
+            "dash"
+          ]
+        },
+        "manifest_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "assembling",
+            "compacted",
+            "completed",
+            "degraded_fallback",
+            "failed"
+          ]
+        },
+        "lamport_ts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "vector_clock": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "total_segments": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "assembled_segments": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "assembled_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "degraded_fallback_used": {
+          "type": "boolean"
+        },
+        "audit_checksum": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "compacted_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "segment_digests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "sequence",
+              "digest"
+            ],
+            "properties": {
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "error_envelope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "message",
+            "retryable",
+            "degraded_fallback_used",
+            "correlation_id",
+            "details"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "OWN18_PROVIDER_UNAVAILABLE"
+            },
+            "message": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "degraded_fallback_used": {
+              "type": "boolean"
+            },
+            "correlation_id": {
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}
