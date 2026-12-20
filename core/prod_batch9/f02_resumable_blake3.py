@@ -1,0 +1,783 @@
+"""R13-F02: Resumable BLAKE3 Weight/Dataset Fetcher (Batch 9, Tracker #1 4-layer production upgrade)."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import re
+import secrets
+from typing import Any
+
+from core.prod_batch9.repositories import (
+    Batch9SqliteDatabase,
+    DomainValidationError,
+    OptimisticLockError,
+    ResourceNotFoundError,
+    SSRFBlockedError,
+    blake2b_256_hex,
+    canonical_json,
+    sha256_hex,
+    utc_now_iso,
+    validate_public_https_url,
+)
+
+FEATURE_ID = "R13-F02"
+CLOUDEVENT_TYPE = "com.aether.r13.resumable_blake3_weight_dataset_fetcher.v1"
+CLOUDEVENT_SOURCE = "/aether/batch9/r13-f02/resumable-blake3-fetcher"
+IDEMPOTENCY_SCOPE_CREATE = "r13_f02:create_fetch"
+
+MIN_WORKER_CONCURRENCY = 1
+MAX_WORKER_CONCURRENCY = 128
+HEX_64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+ALLOWED_STATUSES = frozenset(
+    {
+        "queued",
+        "streaming",
+        "paused",
+        "backpressured",
+        "completed",
+        "failed",
+        "cancelled",
+    }
+)
+
+
+def _validate_positive_int(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise DomainValidationError(f"{field_name} must be a positive integer.")
+    return value
+
+
+def _validate_non_negative_int(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise DomainValidationError(f"{field_name} must be a non-negative integer.")
+    return value
+
+
+def _validate_worker_concurrency(value: Any) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not (MIN_WORKER_CONCURRENCY <= value <= MAX_WORKER_CONCURRENCY)
+    ):
+        raise DomainValidationError(
+            f"worker_concurrency must be an integer between "
+            f"{MIN_WORKER_CONCURRENCY} and {MAX_WORKER_CONCURRENCY}."
+        )
+    return value
+
+
+def _validate_hex64(value: Any, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise DomainValidationError(f"{field_name} must be a 64-character hex string.")
+    cleaned = value.strip().lower()
+    if not HEX_64_RE.fullmatch(cleaned):
+        raise DomainValidationError(f"{field_name} must be a 64-character hex string.")
+    return cleaned
+
+
+def _validate_non_empty_str(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise DomainValidationError(f"{field_name} must be a non-empty string.")
+    return value.strip()
+
+
+class ResumableBlake3FetcherService:
+    """Tenant-isolated service for resumable BLAKE3/BLAKE2b-256 weight and dataset fetching."""
+
+    def __init__(self, db: Batch9SqliteDatabase) -> None:
+        self._db = db
+
+    def _compute_audit_checksum(
+        self,
+        *,
+        fetch_id: str,
+        tenant_id: str,
+        source_url: str,
+        dataset_name: str,
+        total_bytes: int,
+        chunk_size_bytes: int,
+        worker_concurrency: int,
+        expected_blake2b_256: str,
+        bytes_verified: int,
+        status: str,
+        version: int,
+    ) -> str:
+        envelope = {
+            "id": fetch_id,
+            "tenant_id": tenant_id,
+            "source_url": source_url,
+            "dataset_name": dataset_name,
+            "total_bytes": total_bytes,
+            "chunk_size_bytes": chunk_size_bytes,
+            "worker_concurrency": worker_concurrency,
+            "expected_blake2b_256": expected_blake2b_256,
+            "bytes_verified": bytes_verified,
+            "status": status,
+            "version": version,
+        }
+        return sha256_hex(canonical_json(envelope).encode())
+
+    def _row_to_fetch(
+        self, row: Any, *, checkpoints: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        payload = json.loads(row["payload_json"]) if row["payload_json"] else {}
+        result: dict[str, Any] = {
+            "id": row["id"],
+            "tenant_id": row["tenant_id"],
+            "idempotency_key": row["idempotency_key"],
+            "source_url": row["source_url"],
+            "dataset_name": row["dataset_name"],
+            "total_bytes": row["total_bytes"],
+            "chunk_size_bytes": row["chunk_size_bytes"],
+            "worker_concurrency": row["worker_concurrency"],
+            "expected_blake2b_256": row["expected_blake2b_256"],
+            "bytes_verified": row["bytes_verified"],
+            "status": row["status"],
+            "payload": payload,
+            "audit_checksum": row["audit_checksum"],
+            "version": row["version"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        if checkpoints is not None:
+            result["checkpoints"] = checkpoints
+        return result
+
+    def _row_to_checkpoint(self, row: Any) -> dict[str, Any]:
+        return {
+            "checkpoint_id": row["checkpoint_id"],
+            "fetch_id": row["fetch_id"],
+            "tenant_id": row["tenant_id"],
+            "chunk_index": row["chunk_index"],
+            "byte_offset": row["byte_offset"],
+            "byte_length": row["byte_length"],
+            "blake2b_256": row["blake2b_256"],
+            "sha256_hex": row["sha256_hex"],
+            "verified": bool(row["verified"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def _fetch_checkpoints(self, tenant_id: str, fetch_id: str) -> list[dict[str, Any]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT checkpoint_id, fetch_id, tenant_id, chunk_index, byte_offset,
+                       byte_length, blake2b_256, sha256_hex, verified, updated_at
+                FROM svd_b9_f02_chunk_checkpoints
+                WHERE tenant_id = ? AND fetch_id = ?
+                ORDER BY chunk_index ASC
+                """,
+                (tenant_id, fetch_id),
+            ).fetchall()
+        return [self._row_to_checkpoint(r) for r in rows]
+
+    def create_fetch(
+        self,
+        *,
+        tenant_id: str,
+        actor_id: str,
+        source_url: str,
+        dataset_name: str,
+        total_bytes: int,
+        chunk_size_bytes: int = 1048576,
+        worker_concurrency: int = 8,
+        expected_blake2b_256: str,
+        idempotency_key: str | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        actor = _validate_non_empty_str(actor_id, "actor_id")
+        self._db.rate_limiter.consume(tenant)
+        self._db.circuit_breaker.check(tenant)
+
+        try:
+            clean_url = validate_public_https_url(source_url)
+        except SSRFBlockedError:
+            self._db.circuit_breaker.record_failure(tenant)
+            raise
+
+        clean_name = _validate_non_empty_str(dataset_name, "dataset_name")
+        clean_total_bytes = _validate_positive_int(total_bytes, "total_bytes")
+        clean_chunk_size = _validate_positive_int(chunk_size_bytes, "chunk_size_bytes")
+        clean_concurrency = _validate_worker_concurrency(worker_concurrency)
+        clean_digest = _validate_hex64(expected_blake2b_256, "expected_blake2b_256")
+
+        request_payload = {
+            "source_url": clean_url,
+            "dataset_name": clean_name,
+            "total_bytes": clean_total_bytes,
+            "chunk_size_bytes": clean_chunk_size,
+            "worker_concurrency": clean_concurrency,
+            "expected_blake2b_256": clean_digest,
+        }
+        cached = self._db.check_idempotency(
+            tenant_id=tenant,
+            scope=IDEMPOTENCY_SCOPE_CREATE,
+            idempotency_key=idempotency_key,
+            request_payload=request_payload,
+        )
+        if cached is not None:
+            return cached
+
+        fetch_id = f"f02_{secrets.token_hex(12)}"
+        now = utc_now_iso()
+        status = "queued"
+        version = 1
+        bytes_verified = 0
+        payload = {"hash_algorithm": "blake2b-256", "resumable": True}
+        audit_checksum = self._compute_audit_checksum(
+            fetch_id=fetch_id,
+            tenant_id=tenant,
+            source_url=clean_url,
+            dataset_name=clean_name,
+            total_bytes=clean_total_bytes,
+            chunk_size_bytes=clean_chunk_size,
+            worker_concurrency=clean_concurrency,
+            expected_blake2b_256=clean_digest,
+            bytes_verified=bytes_verified,
+            status=status,
+            version=version,
+        )
+
+        with self._db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO supervideodownloader_core_f02_state_f02
+                (id, tenant_id, idempotency_key, source_url, dataset_name, total_bytes,
+                 chunk_size_bytes, worker_concurrency, expected_blake2b_256,
+                 bytes_verified, status, payload_json, audit_checksum, version,
+                 created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    fetch_id,
+                    tenant,
+                    idempotency_key,
+                    clean_url,
+                    clean_name,
+                    clean_total_bytes,
+                    clean_chunk_size,
+                    clean_concurrency,
+                    clean_digest,
+                    bytes_verified,
+                    status,
+                    canonical_json(payload),
+                    audit_checksum,
+                    version,
+                    now,
+                    now,
+                ),
+            )
+
+        record = {
+            "id": fetch_id,
+            "tenant_id": tenant,
+            "idempotency_key": idempotency_key,
+            "source_url": clean_url,
+            "dataset_name": clean_name,
+            "total_bytes": clean_total_bytes,
+            "chunk_size_bytes": clean_chunk_size,
+            "worker_concurrency": clean_concurrency,
+            "expected_blake2b_256": clean_digest,
+            "bytes_verified": bytes_verified,
+            "status": status,
+            "payload": payload,
+            "audit_checksum": audit_checksum,
+            "version": version,
+            "created_at": now,
+            "updated_at": now,
+            "checkpoints": [],
+        }
+
+        self._db.save_idempotency(
+            tenant_id=tenant,
+            scope=IDEMPOTENCY_SCOPE_CREATE,
+            idempotency_key=idempotency_key,
+            request_payload=request_payload,
+            status_code=201,
+            response_payload=record,
+        )
+        self._db.record_usage(
+            tenant_id=tenant,
+            actor_id=actor,
+            feature_id=FEATURE_ID,
+            resource_id=fetch_id,
+            operation="create_fetch",
+            units=1.0,
+            unit_kind="ops",
+            metadata={
+                "total_bytes": clean_total_bytes,
+                "worker_concurrency": clean_concurrency,
+            },
+        )
+        self._db.emit_cloudevent(
+            event_type=CLOUDEVENT_TYPE,
+            source=CLOUDEVENT_SOURCE,
+            subject=fetch_id,
+            tenant_id=tenant,
+            actor_id=actor,
+            data={
+                "action": "create_fetch",
+                "fetch_id": fetch_id,
+                "dataset_name": clean_name,
+                "total_bytes": clean_total_bytes,
+                "worker_concurrency": clean_concurrency,
+                "status": status,
+                "version": version,
+            },
+        )
+        self._db.circuit_breaker.record_success(tenant)
+        return 201, record
+
+    def list_fetches(self, *, tenant_id: str) -> list[dict[str, Any]]:
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        self._db.rate_limiter.consume(tenant)
+        self._db.circuit_breaker.check(tenant)
+
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, tenant_id, idempotency_key, source_url, dataset_name,
+                       total_bytes, chunk_size_bytes, worker_concurrency,
+                       expected_blake2b_256, bytes_verified, status, payload_json,
+                       audit_checksum, version, created_at, updated_at
+                FROM supervideodownloader_core_f02_state_f02
+                WHERE tenant_id = ?
+                ORDER BY created_at DESC, id DESC
+                """,
+                (tenant,),
+            ).fetchall()
+
+        self._db.circuit_breaker.record_success(tenant)
+        return [self._row_to_fetch(row) for row in rows]
+
+    def get_fetch(self, *, tenant_id: str, fetch_id: str) -> dict[str, Any]:
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        clean_id = _validate_non_empty_str(fetch_id, "fetch_id")
+        self._db.rate_limiter.consume(tenant)
+        self._db.circuit_breaker.check(tenant)
+
+        with self._db.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, tenant_id, idempotency_key, source_url, dataset_name,
+                       total_bytes, chunk_size_bytes, worker_concurrency,
+                       expected_blake2b_256, bytes_verified, status, payload_json,
+                       audit_checksum, version, created_at, updated_at
+                FROM supervideodownloader_core_f02_state_f02
+                WHERE tenant_id = ? AND id = ?
+                """,
+                (tenant, clean_id),
+            ).fetchone()
+
+        if row is None:
+            raise ResourceNotFoundError(
+                f"Fetch '{clean_id}' not found for tenant '{tenant}'."
+            )
+
+        checkpoints = self._fetch_checkpoints(tenant, clean_id)
+        self._db.circuit_breaker.record_success(tenant)
+        return self._row_to_fetch(row, checkpoints=checkpoints)
+
+    def checkpoint_chunk(
+        self,
+        *,
+        tenant_id: str,
+        actor_id: str,
+        fetch_id: str,
+        chunk_index: int,
+        byte_offset: int,
+        chunk_bytes: bytes,
+        expected_chunk_blake2b: str | None = None,
+    ) -> dict[str, Any]:
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        actor = _validate_non_empty_str(actor_id, "actor_id")
+        clean_id = _validate_non_empty_str(fetch_id, "fetch_id")
+        self._db.rate_limiter.consume(tenant)
+        self._db.circuit_breaker.check(tenant)
+
+        clean_index = _validate_non_negative_int(chunk_index, "chunk_index")
+        clean_offset = _validate_non_negative_int(byte_offset, "byte_offset")
+        if not isinstance(chunk_bytes, (bytes, bytearray)) or len(chunk_bytes) == 0:
+            raise DomainValidationError("chunk_bytes must be non-empty bytes.")
+        raw_bytes = bytes(chunk_bytes)
+
+        actual_blake2b = blake2b_256_hex(raw_bytes)
+        actual_sha256 = sha256_hex(raw_bytes)
+
+        if expected_chunk_blake2b is not None:
+            expected_clean = _validate_hex64(
+                expected_chunk_blake2b, "expected_chunk_blake2b"
+            )
+            if not hmac.compare_digest(actual_blake2b, expected_clean):
+                self._db.circuit_breaker.record_failure(tenant)
+                raise DomainValidationError(
+                    f"Chunk {clean_index} BLAKE2b-256 digest mismatch.",
+                    code="CHUNK_CHECKSUM_MISMATCH",
+                )
+
+        now = utc_now_iso()
+        with self._db.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, tenant_id, idempotency_key, source_url, dataset_name,
+                       total_bytes, chunk_size_bytes, worker_concurrency,
+                       expected_blake2b_256, bytes_verified, status, payload_json,
+                       audit_checksum, version, created_at, updated_at
+                FROM supervideodownloader_core_f02_state_f02
+                WHERE tenant_id = ? AND id = ?
+                """,
+                (tenant, clean_id),
+            ).fetchone()
+            if row is None:
+                raise ResourceNotFoundError(
+                    f"Fetch '{clean_id}' not found for tenant '{tenant}'."
+                )
+
+            existing_cp = conn.execute(
+                """
+                SELECT checkpoint_id
+                FROM svd_b9_f02_chunk_checkpoints
+                WHERE tenant_id = ? AND fetch_id = ? AND chunk_index = ?
+                """,
+                (tenant, clean_id, clean_index),
+            ).fetchone()
+
+            if existing_cp is not None:
+                checkpoint_id = existing_cp["checkpoint_id"]
+                conn.execute(
+                    """
+                    UPDATE svd_b9_f02_chunk_checkpoints
+                    SET byte_offset = ?, byte_length = ?, blake2b_256 = ?,
+                        sha256_hex = ?, verified = 1, updated_at = ?
+                    WHERE checkpoint_id = ? AND tenant_id = ?
+                    """,
+                    (
+                        clean_offset,
+                        len(raw_bytes),
+                        actual_blake2b,
+                        actual_sha256,
+                        now,
+                        checkpoint_id,
+                        tenant,
+                    ),
+                )
+            else:
+                checkpoint_id = f"cp_{secrets.token_hex(12)}"
+                conn.execute(
+                    """
+                    INSERT INTO svd_b9_f02_chunk_checkpoints
+                    (checkpoint_id, fetch_id, tenant_id, chunk_index, byte_offset,
+                     byte_length, blake2b_256, sha256_hex, verified, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        checkpoint_id,
+                        clean_id,
+                        tenant,
+                        clean_index,
+                        clean_offset,
+                        len(raw_bytes),
+                        actual_blake2b,
+                        actual_sha256,
+                        now,
+                    ),
+                )
+
+            sum_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(byte_length), 0) AS verified_total
+                FROM svd_b9_f02_chunk_checkpoints
+                WHERE tenant_id = ? AND fetch_id = ? AND verified = 1
+                """,
+                (tenant, clean_id),
+            ).fetchone()
+            bytes_verified = int(sum_row["verified_total"])
+            new_status = (
+                "completed" if bytes_verified >= row["total_bytes"] else "streaming"
+            )
+            new_version = row["version"] + 1
+            new_checksum = self._compute_audit_checksum(
+                fetch_id=clean_id,
+                tenant_id=tenant,
+                source_url=row["source_url"],
+                dataset_name=row["dataset_name"],
+                total_bytes=row["total_bytes"],
+                chunk_size_bytes=row["chunk_size_bytes"],
+                worker_concurrency=row["worker_concurrency"],
+                expected_blake2b_256=row["expected_blake2b_256"],
+                bytes_verified=bytes_verified,
+                status=new_status,
+                version=new_version,
+            )
+
+            conn.execute(
+                """
+                UPDATE supervideodownloader_core_f02_state_f02
+                SET bytes_verified = ?, status = ?, audit_checksum = ?,
+                    version = ?, updated_at = ?
+                WHERE tenant_id = ? AND id = ?
+                """,
+                (
+                    bytes_verified,
+                    new_status,
+                    new_checksum,
+                    new_version,
+                    now,
+                    tenant,
+                    clean_id,
+                ),
+            )
+
+            updated_row = conn.execute(
+                """
+                SELECT id, tenant_id, idempotency_key, source_url, dataset_name,
+                       total_bytes, chunk_size_bytes, worker_concurrency,
+                       expected_blake2b_256, bytes_verified, status, payload_json,
+                       audit_checksum, version, created_at, updated_at
+                FROM supervideodownloader_core_f02_state_f02
+                WHERE tenant_id = ? AND id = ?
+                """,
+                (tenant, clean_id),
+            ).fetchone()
+
+        checkpoints = self._fetch_checkpoints(tenant, clean_id)
+        result = self._row_to_fetch(updated_row, checkpoints=checkpoints)
+        result["checkpoint"] = {
+            "checkpoint_id": checkpoint_id,
+            "chunk_index": clean_index,
+            "byte_offset": clean_offset,
+            "byte_length": len(raw_bytes),
+            "blake2b_256": actual_blake2b,
+            "sha256_hex": actual_sha256,
+            "verified": True,
+            "updated_at": now,
+        }
+
+        self._db.record_usage(
+            tenant_id=tenant,
+            actor_id=actor,
+            feature_id=FEATURE_ID,
+            resource_id=clean_id,
+            operation="checkpoint_chunk",
+            units=float(len(raw_bytes)),
+            unit_kind="bytes",
+            metadata={"chunk_index": clean_index, "byte_offset": clean_offset},
+        )
+        self._db.emit_cloudevent(
+            event_type=CLOUDEVENT_TYPE,
+            source=CLOUDEVENT_SOURCE,
+            subject=clean_id,
+            tenant_id=tenant,
+            actor_id=actor,
+            data={
+                "action": "checkpoint_chunk",
+                "fetch_id": clean_id,
+                "checkpoint_id": checkpoint_id,
+                "chunk_index": clean_index,
+                "byte_offset": clean_offset,
+                "byte_length": len(raw_bytes),
+                "blake2b_256": actual_blake2b,
+                "bytes_verified": bytes_verified,
+                "status": new_status,
+                "version": new_version,
+            },
+        )
+        self._db.circuit_breaker.record_success(tenant)
+        return result
+
+    def update_backpressure(
+        self,
+        *,
+        tenant_id: str,
+        actor_id: str,
+        fetch_id: str,
+        expected_version: int,
+        worker_concurrency: int | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        actor = _validate_non_empty_str(actor_id, "actor_id")
+        clean_id = _validate_non_empty_str(fetch_id, "fetch_id")
+        self._db.rate_limiter.consume(tenant)
+        self._db.circuit_breaker.check(tenant)
+
+        clean_expected_version = _validate_positive_int(
+            expected_version, "expected_version"
+        )
+        if worker_concurrency is None and status is None:
+            raise DomainValidationError(
+                "At least one of worker_concurrency or status must be provided."
+            )
+
+        new_concurrency: int | None = None
+        if worker_concurrency is not None:
+            new_concurrency = _validate_worker_concurrency(worker_concurrency)
+
+        new_status: str | None = None
+        if status is not None:
+            candidate = _validate_non_empty_str(status, "status").lower()
+            if candidate not in ALLOWED_STATUSES:
+                raise DomainValidationError(f"Unsupported fetch status '{candidate}'.")
+            new_status = candidate
+
+        now = utc_now_iso()
+        with self._db.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, tenant_id, idempotency_key, source_url, dataset_name,
+                       total_bytes, chunk_size_bytes, worker_concurrency,
+                       expected_blake2b_256, bytes_verified, status, payload_json,
+                       audit_checksum, version, created_at, updated_at
+                FROM supervideodownloader_core_f02_state_f02
+                WHERE tenant_id = ? AND id = ?
+                """,
+                (tenant, clean_id),
+            ).fetchone()
+            if row is None:
+                raise ResourceNotFoundError(
+                    f"Fetch '{clean_id}' not found for tenant '{tenant}'."
+                )
+
+            if row["version"] != clean_expected_version:
+                raise OptimisticLockError(
+                    f"Version mismatch for fetch '{clean_id}': "
+                    f"expected {clean_expected_version}, got {row['version']}.",
+                    current_version=row["version"],
+                )
+
+            final_concurrency = (
+                new_concurrency
+                if new_concurrency is not None
+                else row["worker_concurrency"]
+            )
+            final_status = new_status if new_status is not None else row["status"]
+            next_version = row["version"] + 1
+            new_checksum = self._compute_audit_checksum(
+                fetch_id=clean_id,
+                tenant_id=tenant,
+                source_url=row["source_url"],
+                dataset_name=row["dataset_name"],
+                total_bytes=row["total_bytes"],
+                chunk_size_bytes=row["chunk_size_bytes"],
+                worker_concurrency=final_concurrency,
+                expected_blake2b_256=row["expected_blake2b_256"],
+                bytes_verified=row["bytes_verified"],
+                status=final_status,
+                version=next_version,
+            )
+
+            cursor = conn.execute(
+                """
+                UPDATE supervideodownloader_core_f02_state_f02
+                SET worker_concurrency = ?, status = ?, audit_checksum = ?,
+                    version = ?, updated_at = ?
+                WHERE tenant_id = ? AND id = ? AND version = ?
+                """,
+                (
+                    final_concurrency,
+                    final_status,
+                    new_checksum,
+                    next_version,
+                    now,
+                    tenant,
+                    clean_id,
+                    clean_expected_version,
+                ),
+            )
+            if cursor.rowcount != 1:
+                current = conn.execute(
+                    """
+                    SELECT version FROM supervideodownloader_core_f02_state_f02
+                    WHERE tenant_id = ? AND id = ?
+                    """,
+                    (tenant, clean_id),
+                ).fetchone()
+                raise OptimisticLockError(
+                    f"Concurrent update conflict for fetch '{clean_id}'.",
+                    current_version=current["version"]
+                    if current
+                    else clean_expected_version,
+                )
+
+            updated_row = conn.execute(
+                """
+                SELECT id, tenant_id, idempotency_key, source_url, dataset_name,
+                       total_bytes, chunk_size_bytes, worker_concurrency,
+                       expected_blake2b_256, bytes_verified, status, payload_json,
+                       audit_checksum, version, created_at, updated_at
+                FROM supervideodownloader_core_f02_state_f02
+                WHERE tenant_id = ? AND id = ?
+                """,
+                (tenant, clean_id),
+            ).fetchone()
+
+        checkpoints = self._fetch_checkpoints(tenant, clean_id)
+        self._db.record_usage(
+            tenant_id=tenant,
+            actor_id=actor,
+            feature_id=FEATURE_ID,
+            resource_id=clean_id,
+            operation="update_backpressure",
+            units=1.0,
+            unit_kind="ops",
+            metadata={"worker_concurrency": final_concurrency, "status": final_status},
+        )
+        self._db.emit_cloudevent(
+            event_type=CLOUDEVENT_TYPE,
+            source=CLOUDEVENT_SOURCE,
+            subject=clean_id,
+            tenant_id=tenant,
+            actor_id=actor,
+            data={
+                "action": "update_backpressure",
+                "fetch_id": clean_id,
+                "worker_concurrency": final_concurrency,
+                "status": final_status,
+                "version": next_version,
+            },
+        )
+        self._db.circuit_breaker.record_success(tenant)
+        return self._row_to_fetch(updated_row, checkpoints=checkpoints)
+
+    def delete_fetch(
+        self, *, tenant_id: str, actor_id: str, fetch_id: str
+    ) -> dict[str, Any]:
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        actor = _validate_non_empty_str(actor_id, "actor_id")
+        clean_id = _validate_non_empty_str(fetch_id, "fetch_id")
+        self._db.rate_limiter.consume(tenant)
+        self._db.circuit_breaker.check(tenant)
+
+        with self._db.connect() as conn:
+            cursor = conn.execute(
+                """
+                DELETE FROM supervideodownloader_core_f02_state_f02
+                WHERE tenant_id = ? AND id = ?
+                """,
+                (tenant, clean_id),
+            )
+            if cursor.rowcount == 0:
+                raise ResourceNotFoundError(
+                    f"Fetch '{clean_id}' not found for tenant '{tenant}'."
+                )
+
+        self._db.record_usage(
+            tenant_id=tenant,
+            actor_id=actor,
+            feature_id=FEATURE_ID,
+            resource_id=clean_id,
+            operation="delete_fetch",
+            units=1.0,
+            unit_kind="ops",
+        )
+        self._db.emit_cloudevent(
+            event_type=CLOUDEVENT_TYPE,
+            source=CLOUDEVENT_SOURCE,
+            subject=clean_id,
+            tenant_id=tenant,
+            actor_id=actor,
+            data={"action": "delete_fetch", "fetch_id": clean_id},
+        )
+        self._db.circuit_breaker.record_success(tenant)
+        return {"deleted": True, "id": clean_id, "fetch_id": clean_id}

@@ -1,0 +1,442 @@
+"""Comprehensive pytest suite for R13-F02: Resumable BLAKE3 Weight/Dataset Fetcher."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from core.prod_batch9.f02_resumable_blake3 import (
+    CLOUDEVENT_TYPE,
+    FEATURE_ID,
+    ResumableBlake3FetcherService,
+)
+from core.prod_batch9.repositories import (
+    AdaptiveTenantRateLimiter,
+    Batch9SqliteDatabase,
+    DomainValidationError,
+    OptimisticLockError,
+    RateLimitExceededError,
+    ResourceNotFoundError,
+    SlidingWindowCircuitBreaker,
+    SSRFBlockedError,
+    blake2b_256_hex,
+    sha256_hex,
+)
+
+VALID_URL = "https://models.example.com/weights/llama-70b.safetensors"
+VALID_DIGEST = blake2b_256_hex(b"full-dataset-placeholder")
+
+
+def _make_service(
+    tmp_path: Path,
+    *,
+    rate_limiter: AdaptiveTenantRateLimiter | None = None,
+    circuit_breaker: SlidingWindowCircuitBreaker | None = None,
+) -> tuple[Batch9SqliteDatabase, ResumableBlake3FetcherService]:
+    db = Batch9SqliteDatabase(
+        tmp_path / "batch9_f02.db",
+        signing_secret="test-signing-secret-f02",
+        encryption_key="test-encryption-key-f02",
+        rate_limiter=rate_limiter,
+        circuit_breaker=circuit_breaker,
+    )
+    return db, ResumableBlake3FetcherService(db)
+
+
+def test_create_list_get_and_audit_checksum(tmp_path: Path) -> None:
+    _, svc = _make_service(tmp_path)
+
+    status, created = svc.create_fetch(
+        tenant_id="tenant-a",
+        actor_id="user-1",
+        source_url=VALID_URL,
+        dataset_name="llama-70b",
+        total_bytes=2048,
+        chunk_size_bytes=1024,
+        worker_concurrency=16,
+        expected_blake2b_256=VALID_DIGEST.upper(),
+    )
+
+    assert status == 201
+    assert created["id"].startswith("f02_")
+    assert created["tenant_id"] == "tenant-a"
+    assert created["status"] == "queued"
+    assert created["bytes_verified"] == 0
+    assert created["worker_concurrency"] == 16
+    assert created["expected_blake2b_256"] == VALID_DIGEST
+    assert created["version"] == 1
+    assert len(created["audit_checksum"]) == 64
+    assert created["checkpoints"] == []
+
+    listed = svc.list_fetches(tenant_id="tenant-a")
+    assert len(listed) == 1
+    assert listed[0]["id"] == created["id"]
+
+    fetched = svc.get_fetch(tenant_id="tenant-a", fetch_id=created["id"])
+    assert fetched["id"] == created["id"]
+    assert fetched["checkpoints"] == []
+    assert fetched["audit_checksum"] == created["audit_checksum"]
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://models.example.com/weights.bin",
+        "https://localhost/weights.bin",
+        "https://127.0.0.1/weights.bin",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://10.0.0.5/internal.bin",
+        "https://service.internal/dataset.tar",
+    ],
+)
+def test_ssrf_blocked_on_non_public_or_http_url(tmp_path: Path, bad_url: str) -> None:
+    _, svc = _make_service(tmp_path)
+
+    with pytest.raises(SSRFBlockedError):
+        svc.create_fetch(
+            tenant_id="tenant-ssrf",
+            actor_id="user-1",
+            source_url=bad_url,
+            dataset_name="bad",
+            total_bytes=1024,
+            expected_blake2b_256=VALID_DIGEST,
+        )
+
+
+def test_validation_rejects_invalid_numeric_and_digest_inputs(tmp_path: Path) -> None:
+    _, svc = _make_service(tmp_path)
+
+    with pytest.raises(DomainValidationError):
+        svc.create_fetch(
+            tenant_id="tenant-val",
+            actor_id="user-1",
+            source_url=VALID_URL,
+            dataset_name="ds",
+            total_bytes=0,
+            expected_blake2b_256=VALID_DIGEST,
+        )
+
+    with pytest.raises(DomainValidationError):
+        svc.create_fetch(
+            tenant_id="tenant-val",
+            actor_id="user-1",
+            source_url=VALID_URL,
+            dataset_name="ds",
+            total_bytes=100,
+            chunk_size_bytes=-1,
+            expected_blake2b_256=VALID_DIGEST,
+        )
+
+    with pytest.raises(DomainValidationError):
+        svc.create_fetch(
+            tenant_id="tenant-val",
+            actor_id="user-1",
+            source_url=VALID_URL,
+            dataset_name="ds",
+            total_bytes=100,
+            worker_concurrency=129,
+            expected_blake2b_256=VALID_DIGEST,
+        )
+
+    with pytest.raises(DomainValidationError):
+        svc.create_fetch(
+            tenant_id="tenant-val",
+            actor_id="user-1",
+            source_url=VALID_URL,
+            dataset_name="ds",
+            total_bytes=100,
+            expected_blake2b_256="not-a-valid-hex-digest",
+        )
+
+
+def test_chunk_checkpoint_resume_to_completion(tmp_path: Path) -> None:
+    _, svc = _make_service(tmp_path)
+    chunk0 = b"A" * 64
+    chunk1 = b"B" * 64
+    expected_full = blake2b_256_hex(chunk0 + chunk1)
+
+    _, created = svc.create_fetch(
+        tenant_id="tenant-stream",
+        actor_id="worker-1",
+        source_url=VALID_URL,
+        dataset_name="shards",
+        total_bytes=len(chunk0) + len(chunk1),
+        chunk_size_bytes=64,
+        worker_concurrency=4,
+        expected_blake2b_256=expected_full,
+    )
+    fetch_id = created["id"]
+
+    after_c0 = svc.checkpoint_chunk(
+        tenant_id="tenant-stream",
+        actor_id="worker-1",
+        fetch_id=fetch_id,
+        chunk_index=0,
+        byte_offset=0,
+        chunk_bytes=chunk0,
+        expected_chunk_blake2b=blake2b_256_hex(chunk0),
+    )
+    assert after_c0["status"] == "streaming"
+    assert after_c0["bytes_verified"] == 64
+    assert after_c0["version"] == 2
+    assert after_c0["checkpoint"]["blake2b_256"] == blake2b_256_hex(chunk0)
+    assert after_c0["checkpoint"]["sha256_hex"] == sha256_hex(chunk0)
+    assert len(after_c0["checkpoints"]) == 1
+
+    # Re-checkpointing chunk 0 must not double count bytes_verified.
+    replayed_c0 = svc.checkpoint_chunk(
+        tenant_id="tenant-stream",
+        actor_id="worker-1",
+        fetch_id=fetch_id,
+        chunk_index=0,
+        byte_offset=0,
+        chunk_bytes=chunk0,
+    )
+    assert replayed_c0["bytes_verified"] == 64
+    assert replayed_c0["status"] == "streaming"
+    assert len(replayed_c0["checkpoints"]) == 1
+
+    after_c1 = svc.checkpoint_chunk(
+        tenant_id="tenant-stream",
+        actor_id="worker-2",
+        fetch_id=fetch_id,
+        chunk_index=1,
+        byte_offset=64,
+        chunk_bytes=chunk1,
+        expected_chunk_blake2b=blake2b_256_hex(chunk1),
+    )
+    assert after_c1["status"] == "completed"
+    assert after_c1["bytes_verified"] == 128
+    assert len(after_c1["checkpoints"]) == 2
+    assert after_c1["audit_checksum"] != created["audit_checksum"]
+
+
+def test_chunk_checksum_mismatch_rejected(tmp_path: Path) -> None:
+    _, svc = _make_service(tmp_path)
+    _, created = svc.create_fetch(
+        tenant_id="tenant-mismatch",
+        actor_id="worker-1",
+        source_url=VALID_URL,
+        dataset_name="bad-chunk",
+        total_bytes=64,
+        chunk_size_bytes=32,
+        expected_blake2b_256=VALID_DIGEST,
+    )
+
+    with pytest.raises(DomainValidationError) as exc_info:
+        svc.checkpoint_chunk(
+            tenant_id="tenant-mismatch",
+            actor_id="worker-1",
+            fetch_id=created["id"],
+            chunk_index=0,
+            byte_offset=0,
+            chunk_bytes=b"corrupted-bytes",
+            expected_chunk_blake2b="0" * 64,
+        )
+
+    assert exc_info.value.code == "CHUNK_CHECKSUM_MISMATCH"
+    fetched = svc.get_fetch(tenant_id="tenant-mismatch", fetch_id=created["id"])
+    assert fetched["bytes_verified"] == 0
+    assert fetched["checkpoints"] == []
+
+
+def test_adaptive_backpressure_and_optimistic_lock_conflict(tmp_path: Path) -> None:
+    _, svc = _make_service(tmp_path)
+    _, created = svc.create_fetch(
+        tenant_id="tenant-bp",
+        actor_id="ops-1",
+        source_url=VALID_URL,
+        dataset_name="adaptive-ds",
+        total_bytes=4096,
+        worker_concurrency=8,
+        expected_blake2b_256=VALID_DIGEST,
+    )
+    fetch_id = created["id"]
+
+    updated = svc.update_backpressure(
+        tenant_id="tenant-bp",
+        actor_id="ops-1",
+        fetch_id=fetch_id,
+        expected_version=1,
+        worker_concurrency=32,
+        status="backpressured",
+    )
+    assert updated["worker_concurrency"] == 32
+    assert updated["status"] == "backpressured"
+    assert updated["version"] == 2
+
+    with pytest.raises(OptimisticLockError) as exc_info:
+        svc.update_backpressure(
+            tenant_id="tenant-bp",
+            actor_id="ops-2",
+            fetch_id=fetch_id,
+            expected_version=1,
+            worker_concurrency=4,
+        )
+    assert exc_info.value.current_version == 2
+
+
+def test_cross_tenant_isolation(tmp_path: Path) -> None:
+    _, svc = _make_service(tmp_path)
+    _, created = svc.create_fetch(
+        tenant_id="tenant-alpha",
+        actor_id="user-a",
+        source_url=VALID_URL,
+        dataset_name="private-weights",
+        total_bytes=512,
+        expected_blake2b_256=VALID_DIGEST,
+    )
+    fetch_id = created["id"]
+
+    assert svc.list_fetches(tenant_id="tenant-beta") == []
+
+    with pytest.raises(ResourceNotFoundError):
+        svc.get_fetch(tenant_id="tenant-beta", fetch_id=fetch_id)
+
+    with pytest.raises(ResourceNotFoundError):
+        svc.checkpoint_chunk(
+            tenant_id="tenant-beta",
+            actor_id="user-b",
+            fetch_id=fetch_id,
+            chunk_index=0,
+            byte_offset=0,
+            chunk_bytes=b"x",
+        )
+
+    with pytest.raises(ResourceNotFoundError):
+        svc.update_backpressure(
+            tenant_id="tenant-beta",
+            actor_id="user-b",
+            fetch_id=fetch_id,
+            expected_version=1,
+            worker_concurrency=2,
+        )
+
+    with pytest.raises(ResourceNotFoundError):
+        svc.delete_fetch(tenant_id="tenant-beta", actor_id="user-b", fetch_id=fetch_id)
+
+
+def test_idempotency_replay_and_conflict(tmp_path: Path) -> None:
+    _, svc = _make_service(tmp_path)
+
+    status1, body1 = svc.create_fetch(
+        tenant_id="tenant-idem",
+        actor_id="user-1",
+        source_url=VALID_URL,
+        dataset_name="idem-ds",
+        total_bytes=1024,
+        expected_blake2b_256=VALID_DIGEST,
+        idempotency_key="key-001",
+    )
+    status2, body2 = svc.create_fetch(
+        tenant_id="tenant-idem",
+        actor_id="user-1",
+        source_url=VALID_URL,
+        dataset_name="idem-ds",
+        total_bytes=1024,
+        expected_blake2b_256=VALID_DIGEST,
+        idempotency_key="key-001",
+    )
+
+    assert status1 == 201
+    assert status2 == 201
+    assert body1["id"] == body2["id"]
+    assert len(svc.list_fetches(tenant_id="tenant-idem")) == 1
+
+    with pytest.raises(DomainValidationError) as exc_info:
+        svc.create_fetch(
+            tenant_id="tenant-idem",
+            actor_id="user-1",
+            source_url=VALID_URL,
+            dataset_name="different-name",
+            total_bytes=1024,
+            expected_blake2b_256=VALID_DIGEST,
+            idempotency_key="key-001",
+        )
+    assert exc_info.value.code == "IDEMPOTENCY_CONFLICT"
+
+
+def test_cascading_delete_and_usage_ledger_and_cloudevents(tmp_path: Path) -> None:
+    db, svc = _make_service(tmp_path)
+
+    _, created = svc.create_fetch(
+        tenant_id="tenant-audit",
+        actor_id="actor-1",
+        source_url=VALID_URL,
+        dataset_name="audit-ds",
+        total_bytes=32,
+        chunk_size_bytes=16,
+        expected_blake2b_256=VALID_DIGEST,
+    )
+    fetch_id = created["id"]
+
+    svc.checkpoint_chunk(
+        tenant_id="tenant-audit",
+        actor_id="actor-1",
+        fetch_id=fetch_id,
+        chunk_index=0,
+        byte_offset=0,
+        chunk_bytes=b"0123456789abcdef",
+    )
+    svc.update_backpressure(
+        tenant_id="tenant-audit",
+        actor_id="actor-1",
+        fetch_id=fetch_id,
+        expected_version=2,
+        worker_concurrency=12,
+    )
+
+    deleted = svc.delete_fetch(
+        tenant_id="tenant-audit", actor_id="actor-1", fetch_id=fetch_id
+    )
+    assert deleted["deleted"] is True
+    assert deleted["fetch_id"] == fetch_id
+
+    with db.connect() as conn:
+        remaining_parent = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM supervideodownloader_core_f02_state_f02 WHERE id = ?",
+            (fetch_id,),
+        ).fetchone()["cnt"]
+        remaining_children = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM svd_b9_f02_chunk_checkpoints WHERE fetch_id = ?",
+            (fetch_id,),
+        ).fetchone()["cnt"]
+        usage_rows = conn.execute(
+            """
+            SELECT operation, feature_id
+            FROM svd_b9_usage_ledger
+            WHERE tenant_id = ? AND resource_id = ?
+            """,
+            ("tenant-audit", fetch_id),
+        ).fetchall()
+        event_rows = conn.execute(
+            """
+            SELECT event_type, specversion
+            FROM svd_b9_cloudevents_outbox
+            WHERE tenant_id = ? AND subject = ?
+            """,
+            ("tenant-audit", fetch_id),
+        ).fetchall()
+
+    assert remaining_parent == 0
+    assert remaining_children == 0
+    assert {r["operation"] for r in usage_rows} == {
+        "create_fetch",
+        "checkpoint_chunk",
+        "update_backpressure",
+        "delete_fetch",
+    }
+    assert all(r["feature_id"] == FEATURE_ID for r in usage_rows)
+    assert len(event_rows) == 4
+    assert all(r["event_type"] == CLOUDEVENT_TYPE for r in event_rows)
+    assert all(r["specversion"] == "1.0" for r in event_rows)
+
+
+def test_rate_limiter_enforced(tmp_path: Path) -> None:
+    limiter = AdaptiveTenantRateLimiter(capacity=1.0, refill_per_sec=0.01)
+    _, svc = _make_service(tmp_path, rate_limiter=limiter)
+
+    svc.list_fetches(tenant_id="tenant-rl")
+    with pytest.raises(RateLimitExceededError):
+        svc.list_fetches(tenant_id="tenant-rl")
