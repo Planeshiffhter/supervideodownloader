@@ -1,0 +1,403 @@
+"""R13-F01: Multi-Stream HTTP/3 & QUIC Accelerator (deterministic state-machine compiler, DAG validation, multi-stream byte-range planner, [SES-2] HTTP/2 fallback)."""
+
+from __future__ import annotations
+
+import json
+import secrets
+from typing import Any
+
+from core.prod_batch9.repositories import (
+    Batch9SqliteDatabase,
+    DomainValidationError,
+    OptimisticLockError,
+    ResourceNotFoundError,
+    canonical_json,
+    sha256_hex,
+    topological_sort_dag,
+    utc_now_iso,
+    validate_public_https_url,
+)
+
+FEATURE_ID = "R13-F01"
+EVENT_TYPE = "com.aether.r13.multi_stream_http_3_quic_accelerator.v1"
+EVENT_SOURCE = "/supervideodownloader/r13-f01/multi-stream-http-3-quic-accelerator"
+
+ALLOWED_TRANSITIONS: dict[str, set[str]] = {
+    "queued": {"negotiating_h3", "fallback_h2", "degraded"},
+    "negotiating_h3": {"streaming", "fallback_h2", "degraded"},
+    "streaming": {"verified", "fallback_h2", "degraded"},
+    "fallback_h2": {"verified", "degraded"},
+    "verified": {"completed"},
+    "degraded": {"fallback_h2", "queued"},
+    "completed": set(),
+}
+
+
+class MultiStreamQuicAcceleratorService:
+    """Live SQLite service for R13-F01 Multi-Stream HTTP/3 & QUIC Accelerator."""
+
+    def __init__(self, db: Batch9SqliteDatabase) -> None:
+        self.db = db
+
+    def create_transfer(
+        self,
+        *,
+        tenant_id: str,
+        actor_id: str,
+        target_url: str,
+        total_bytes: int,
+        stream_count: int = 8,
+        dag_nodes: list[str] | None = None,
+        dag_edges: list[list[str] | tuple[str, str]] | None = None,
+        idempotency_key: str | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        self.db.rate_limiter.consume(tenant_id)
+        self.db.circuit_breaker.check(tenant_id)
+
+        safe_url = validate_public_https_url(target_url)
+        if total_bytes <= 0:
+            raise DomainValidationError("total_bytes must be positive.")
+        if stream_count < 1 or stream_count > 64:
+            raise DomainValidationError("stream_count must be between 1 and 64.")
+
+        nodes = dag_nodes or [
+            "resolve",
+            "negotiate_quic",
+            "split_ranges",
+            "verify_sha256",
+        ]
+        edges = (
+            [list(e) for e in dag_edges]
+            if dag_edges is not None
+            else [
+                ["resolve", "negotiate_quic"],
+                ["negotiate_quic", "split_ranges"],
+                ["split_ranges", "verify_sha256"],
+            ]
+        )
+        topo_order = topological_sort_dag(nodes, edges)
+
+        req_payload = {
+            "target_url": safe_url,
+            "total_bytes": int(total_bytes),
+            "stream_count": int(stream_count),
+            "dag_nodes": nodes,
+            "dag_edges": edges,
+        }
+        cached = self.db.check_idempotency(
+            tenant_id=tenant_id,
+            scope="f01:create_transfer",
+            idempotency_key=idempotency_key,
+            request_payload=req_payload,
+        )
+        if cached is not None:
+            return cached
+
+        now = utc_now_iso()
+        transfer_id = f"f01_tx_{secrets.token_hex(8)}"
+        payload_obj = {
+            "total_bytes": int(total_bytes),
+            "sla_p95_control_ms": 180,
+            "own_contract": "OWN-18",
+        }
+        audit_checksum = sha256_hex(
+            f"{transfer_id}|{tenant_id}|{safe_url}|{canonical_json(topo_order)}|queued".encode()
+        )
+
+        # Deterministic byte-range segmentation
+        seg_size = max(1, (total_bytes + stream_count - 1) // stream_count)
+        segments: list[dict[str, Any]] = []
+        offset = 0
+        idx = 0
+        while offset < total_bytes:
+            end = min(total_bytes - 1, offset + seg_size - 1)
+            seg_id = f"f01_seg_{secrets.token_hex(6)}"
+            seg_hash = sha256_hex(f"{transfer_id}:{idx}:{offset}:{end}".encode())
+            segments.append(
+                {
+                    "segment_id": seg_id,
+                    "segment_index": idx,
+                    "byte_start": offset,
+                    "byte_end": end,
+                    "sha256_hex": seg_hash,
+                    "status": "planned",
+                }
+            )
+            offset = end + 1
+            idx += 1
+
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO supervideodownloader_core_f01_state_f01
+                (id, tenant_id, idempotency_key, target_url, protocol, stream_count,
+                 dag_nodes_json, dag_edges_json, topo_order_json, status,
+                 degraded_fallback_used, payload_json, audit_checksum, version, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'http3_quic', ?, ?, ?, ?, 'queued', 0, ?, ?, 1, ?, ?)
+                """,
+                (
+                    transfer_id,
+                    tenant_id,
+                    idempotency_key,
+                    safe_url,
+                    stream_count,
+                    canonical_json(nodes),
+                    canonical_json(edges),
+                    canonical_json(topo_order),
+                    canonical_json(payload_obj),
+                    audit_checksum,
+                    now,
+                    now,
+                ),
+            )
+            for seg in segments:
+                conn.execute(
+                    """
+                    INSERT INTO svd_b9_f01_stream_segments
+                    (segment_id, transfer_id, tenant_id, segment_index,
+                     byte_start, byte_end, sha256_hex, status, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'planned', ?)
+                    """,
+                    (
+                        seg["segment_id"],
+                        transfer_id,
+                        tenant_id,
+                        seg["segment_index"],
+                        seg["byte_start"],
+                        seg["byte_end"],
+                        seg["sha256_hex"],
+                        now,
+                    ),
+                )
+
+        self.db.record_usage(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            feature_id=FEATURE_ID,
+            resource_id=transfer_id,
+            operation="create_transfer",
+            units=float(len(segments)),
+            unit_kind="segments",
+            metadata={"protocol": "http3_quic", "total_bytes": total_bytes},
+        )
+        event = self.db.emit_cloudevent(
+            event_type=EVENT_TYPE,
+            source=EVENT_SOURCE,
+            subject=transfer_id,
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            data={
+                "id": transfer_id,
+                "protocol": "http3_quic",
+                "status": "queued",
+                "segment_count": len(segments),
+                "audit_checksum": audit_checksum,
+            },
+        )
+        result = self.get_transfer(tenant_id=tenant_id, transfer_id=transfer_id)
+        result["cloudevent_id"] = event["id"]
+        self.db.save_idempotency(
+            tenant_id=tenant_id,
+            scope="f01:create_transfer",
+            idempotency_key=idempotency_key,
+            request_payload=req_payload,
+            status_code=201,
+            response_payload=result,
+        )
+        self.db.circuit_breaker.record_success(tenant_id)
+        return 201, result
+
+    def list_transfers(self, *, tenant_id: str) -> list[dict[str, Any]]:
+        self.db.rate_limiter.consume(tenant_id, cost=0.5)
+        self.db.circuit_breaker.check(tenant_id)
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM supervideodownloader_core_f01_state_f01
+                WHERE tenant_id = ?
+                ORDER BY created_at DESC
+                """,
+                (tenant_id,),
+            ).fetchall()
+        return [self._serialize_row(r) for r in rows]
+
+    def get_transfer(self, *, tenant_id: str, transfer_id: str) -> dict[str, Any]:
+        self.db.rate_limiter.consume(tenant_id, cost=0.5)
+        self.db.circuit_breaker.check(tenant_id)
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM supervideodownloader_core_f01_state_f01
+                WHERE id = ? AND tenant_id = ?
+                """,
+                (transfer_id, tenant_id),
+            ).fetchone()
+            if row is None:
+                raise ResourceNotFoundError(f"Transfer '{transfer_id}' not found.")
+            segs = conn.execute(
+                """
+                SELECT * FROM svd_b9_f01_stream_segments
+                WHERE transfer_id = ? AND tenant_id = ?
+                ORDER BY segment_index ASC
+                """,
+                (transfer_id, tenant_id),
+            ).fetchall()
+        item = self._serialize_row(row)
+        item["segments"] = [dict(s) for s in segs]
+        return item
+
+    def transition_transfer(
+        self,
+        *,
+        tenant_id: str,
+        actor_id: str,
+        transfer_id: str,
+        expected_version: int,
+        target_status: str,
+        simulate_udp_block: bool = False,
+    ) -> dict[str, Any]:
+        """Checksummed state transition with [SES-2] deterministic HTTP/2 fallback when UDP/QUIC degrades."""
+        self.db.rate_limiter.consume(tenant_id)
+        self.db.circuit_breaker.check(tenant_id)
+        now = utc_now_iso()
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM supervideodownloader_core_f01_state_f01
+                WHERE id = ? AND tenant_id = ?
+                """,
+                (transfer_id, tenant_id),
+            ).fetchone()
+            if row is None:
+                raise ResourceNotFoundError(f"Transfer '{transfer_id}' not found.")
+            current_ver = int(row["version"])
+            if current_ver != expected_version:
+                raise OptimisticLockError(
+                    f"Version mismatch for transfer '{transfer_id}': expected {expected_version}, got {current_ver}.",
+                    current_version=current_ver,
+                )
+            current_status = str(row["status"])
+            effective_status = "fallback_h2" if simulate_udp_block else target_status
+            if effective_status not in ALLOWED_TRANSITIONS.get(current_status, set()):
+                raise DomainValidationError(
+                    f"Invalid state transition '{current_status}' -> '{effective_status}'.",
+                    code="INVALID_STATE_TRANSITION",
+                )
+            protocol = (
+                "http2_tls_fallback"
+                if effective_status == "fallback_h2"
+                else str(row["protocol"])
+            )
+            degraded_flag = (
+                1
+                if effective_status == "fallback_h2"
+                else int(row["degraded_fallback_used"])
+            )
+            new_checksum = sha256_hex(
+                f"{transfer_id}|{tenant_id}|{row['audit_checksum']}|{effective_status}|{protocol}|{current_ver + 1}".encode()
+            )
+            conn.execute(
+                """
+                UPDATE supervideodownloader_core_f01_state_f01
+                SET status = ?, protocol = ?, degraded_fallback_used = ?,
+                    audit_checksum = ?, version = version + 1, updated_at = ?
+                WHERE id = ? AND tenant_id = ? AND version = ?
+                """,
+                (
+                    effective_status,
+                    protocol,
+                    degraded_flag,
+                    new_checksum,
+                    now,
+                    transfer_id,
+                    tenant_id,
+                    expected_version,
+                ),
+            )
+            if effective_status == "completed":
+                conn.execute(
+                    """
+                    UPDATE svd_b9_f01_stream_segments
+                    SET status = 'completed', updated_at = ?
+                    WHERE transfer_id = ? AND tenant_id = ?
+                    """,
+                    (now, transfer_id, tenant_id),
+                )
+
+        self.db.record_usage(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            feature_id=FEATURE_ID,
+            resource_id=transfer_id,
+            operation="transition_transfer",
+            metadata={"status": effective_status, "protocol": protocol},
+        )
+        self.db.emit_cloudevent(
+            event_type=EVENT_TYPE,
+            source=EVENT_SOURCE,
+            subject=transfer_id,
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            data={
+                "id": transfer_id,
+                "status": effective_status,
+                "protocol": protocol,
+                "degraded_fallback_used": bool(degraded_flag),
+                "audit_checksum": new_checksum,
+            },
+        )
+        return self.get_transfer(tenant_id=tenant_id, transfer_id=transfer_id)
+
+    def delete_transfer(
+        self, *, tenant_id: str, actor_id: str, transfer_id: str
+    ) -> dict[str, Any]:
+        """Hard cascading delete preventing resurrection."""
+        self.db.rate_limiter.consume(tenant_id)
+        self.db.circuit_breaker.check(tenant_id)
+        with self.db.connect() as conn:
+            cur = conn.execute(
+                """
+                DELETE FROM supervideodownloader_core_f01_state_f01
+                WHERE id = ? AND tenant_id = ?
+                """,
+                (transfer_id, tenant_id),
+            )
+            if cur.rowcount == 0:
+                raise ResourceNotFoundError(f"Transfer '{transfer_id}' not found.")
+        self.db.record_usage(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            feature_id=FEATURE_ID,
+            resource_id=transfer_id,
+            operation="delete_transfer",
+        )
+        self.db.emit_cloudevent(
+            event_type=EVENT_TYPE,
+            source=EVENT_SOURCE,
+            subject=transfer_id,
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            data={"id": transfer_id, "deleted": True},
+        )
+        return {"deleted": True, "id": transfer_id}
+
+    @staticmethod
+    def _serialize_row(row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "tenant_id": row["tenant_id"],
+            "idempotency_key": row["idempotency_key"],
+            "target_url": row["target_url"],
+            "protocol": row["protocol"],
+            "stream_count": int(row["stream_count"]),
+            "dag_nodes": json.loads(row["dag_nodes_json"]),
+            "dag_edges": json.loads(row["dag_edges_json"]),
+            "topo_order": json.loads(row["topo_order_json"]),
+            "status": row["status"],
+            "degraded_fallback_used": bool(row["degraded_fallback_used"]),
+            "payload": json.loads(row["payload_json"]),
+            "audit_checksum": row["audit_checksum"],
+            "version": int(row["version"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
