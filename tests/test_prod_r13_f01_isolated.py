@@ -64,3 +64,30 @@ def test_concurrent_transitions_allow_only_one_writer(tmp_path: Path) -> None:
             assert result["status"] in outcomes
             with pytest.raises(ResourceNotFoundError):
                 service.get_transfer(tenant_id="other-tenant", transfer_id=job["id"])
+
+
+@pytest.mark.parametrize(
+    ("total_bytes", "streams", "expected"),
+    [(10, 6, [2, 2, 2, 2, 1, 1]), (3, 8, [1, 1, 1]), (1, 1, [1])],
+)
+def test_create_balances_contiguous_ranges(tmp_path, total_bytes, streams, expected):
+    service = MultiStreamQuicAcceleratorService(
+        Batch9SqliteDatabase(
+            tmp_path / "ranges.db", signing_secret="s" * 32, encryption_key="e" * 32
+        )
+    )
+    status, transfer = service.create_transfer(
+        tenant_id="tenant",
+        actor_id="operator",
+        target_url="https://example.com/archive",
+        total_bytes=total_bytes,
+        stream_count=streams,
+    )
+
+    assert status == 201
+    offset = 0
+    for segment, size in zip(transfer["segments"], expected, strict=True):
+        assert segment["byte_start"] == offset
+        assert segment["byte_end"] == offset + size - 1
+        offset += size
+    assert offset == total_bytes

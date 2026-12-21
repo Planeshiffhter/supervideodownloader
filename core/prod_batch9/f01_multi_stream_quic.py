@@ -105,12 +105,12 @@ class MultiStreamQuicAcceleratorService:
         )
 
         # Deterministic byte-range segmentation
-        seg_size = max(1, (total_bytes + stream_count - 1) // stream_count)
+        segment_count = min(total_bytes, stream_count)
+        segment_size, extra = divmod(total_bytes, segment_count)
         segments: list[dict[str, Any]] = []
         offset = 0
-        idx = 0
-        while offset < total_bytes:
-            end = min(total_bytes - 1, offset + seg_size - 1)
+        for idx in range(segment_count):
+            end = offset + segment_size + int(idx < extra) - 1
             seg_id = f"f01_seg_{secrets.token_hex(6)}"
             seg_hash = sha256_hex(f"{transfer_id}:{idx}:{offset}:{end}".encode())
             segments.append(
@@ -124,7 +124,6 @@ class MultiStreamQuicAcceleratorService:
                 }
             )
             offset = end + 1
-            idx += 1
 
         with self.db.connect() as conn:
             conn.execute(
