@@ -6,7 +6,8 @@ import hmac
 import json
 import re
 import secrets
-from contextlib import closing
+import sqlite3
+from contextlib import closing, nullcontext
 from typing import Any
 
 from core.prod_batch9.repositories import (
@@ -159,8 +160,18 @@ class ResumableBlake3FetcherService:
             "updated_at": row["updated_at"],
         }
 
-    def _fetch_checkpoints(self, tenant_id: str, fetch_id: str) -> list[dict[str, Any]]:
-        with self._db.connect() as conn:
+    def _fetch_checkpoints(
+        self,
+        tenant_id: str,
+        fetch_id: str,
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> list[dict[str, Any]]:
+        with (
+            closing(self._db.connect())
+            if connection is None
+            else nullcontext(connection) as conn
+        ):
             rows = conn.execute(
                 """
                 SELECT checkpoint_id, fetch_id, tenant_id, chunk_index, byte_offset,
@@ -471,7 +482,10 @@ class ResumableBlake3FetcherService:
                         code="CHECKPOINT_CONFLICT",
                     )
                 result = self._row_to_fetch(
-                    row, checkpoints=self._fetch_checkpoints(tenant, clean_id)
+                    row,
+                    checkpoints=self._fetch_checkpoints(
+                        tenant, clean_id, connection=conn
+                    ),
                 )
                 result["checkpoint"] = {
                     key: value
@@ -559,48 +573,50 @@ class ResumableBlake3FetcherService:
                 (tenant, clean_id),
             ).fetchone()
 
-        checkpoints = self._fetch_checkpoints(tenant, clean_id)
-        result = self._row_to_fetch(updated_row, checkpoints=checkpoints)
-        result["checkpoint"] = {
-            "checkpoint_id": checkpoint_id,
-            "chunk_index": clean_index,
-            "byte_offset": clean_offset,
-            "byte_length": len(raw_bytes),
-            "blake2b_256": actual_blake2b,
-            "sha256_hex": actual_sha256,
-            "verified": True,
-            "updated_at": now,
-        }
-
-        self._db.record_usage(
-            tenant_id=tenant,
-            actor_id=actor,
-            feature_id=FEATURE_ID,
-            resource_id=clean_id,
-            operation="checkpoint_chunk",
-            units=float(len(raw_bytes)),
-            unit_kind="bytes",
-            metadata={"chunk_index": clean_index, "byte_offset": clean_offset},
-        )
-        self._db.emit_cloudevent(
-            event_type=CLOUDEVENT_TYPE,
-            source=CLOUDEVENT_SOURCE,
-            subject=clean_id,
-            tenant_id=tenant,
-            actor_id=actor,
-            data={
-                "action": "checkpoint_chunk",
-                "fetch_id": clean_id,
+            checkpoints = self._fetch_checkpoints(tenant, clean_id, connection=conn)
+            result = self._row_to_fetch(updated_row, checkpoints=checkpoints)
+            result["checkpoint"] = {
                 "checkpoint_id": checkpoint_id,
                 "chunk_index": clean_index,
                 "byte_offset": clean_offset,
                 "byte_length": len(raw_bytes),
                 "blake2b_256": actual_blake2b,
-                "bytes_verified": bytes_verified,
-                "status": new_status,
-                "version": new_version,
-            },
-        )
+                "sha256_hex": actual_sha256,
+                "verified": True,
+                "updated_at": now,
+            }
+
+            self._db.record_usage(
+                connection=conn,
+                tenant_id=tenant,
+                actor_id=actor,
+                feature_id=FEATURE_ID,
+                resource_id=clean_id,
+                operation="checkpoint_chunk",
+                units=float(len(raw_bytes)),
+                unit_kind="bytes",
+                metadata={"chunk_index": clean_index, "byte_offset": clean_offset},
+            )
+            self._db.emit_cloudevent(
+                connection=conn,
+                event_type=CLOUDEVENT_TYPE,
+                source=CLOUDEVENT_SOURCE,
+                subject=clean_id,
+                tenant_id=tenant,
+                actor_id=actor,
+                data={
+                    "action": "checkpoint_chunk",
+                    "fetch_id": clean_id,
+                    "checkpoint_id": checkpoint_id,
+                    "chunk_index": clean_index,
+                    "byte_offset": clean_offset,
+                    "byte_length": len(raw_bytes),
+                    "blake2b_256": actual_blake2b,
+                    "bytes_verified": bytes_verified,
+                    "status": new_status,
+                    "version": new_version,
+                },
+            )
         self._db.circuit_breaker.record_success(tenant)
         return result
 

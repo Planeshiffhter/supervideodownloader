@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -486,3 +487,49 @@ def test_checkpoint_rejects_invalid_ranges_and_replays_exactly_once(tmp_path):
             (created["id"],),
         ).fetchone()[0]
     assert (usage, events) == (2, 2)
+
+
+def test_checkpoint_rolls_back_when_outbox_write_fails(tmp_path):
+    db, svc = _make_service(tmp_path)
+    _, created = svc.create_fetch(
+        tenant_id="tenant-rollback",
+        actor_id="worker",
+        source_url=VALID_URL,
+        dataset_name="checkpoint-transaction",
+        total_bytes=4,
+        chunk_size_bytes=4,
+        expected_blake2b_256=blake2b_256_hex(b"data"),
+    )
+    args = dict(
+        tenant_id="tenant-rollback",
+        actor_id="worker",
+        fetch_id=created["id"],
+        chunk_index=0,
+        byte_offset=0,
+        chunk_bytes=b"data",
+    )
+    with db.connect() as conn:
+        conn.execute("""
+            CREATE TRIGGER fail_checkpoint_outbox BEFORE INSERT ON svd_b9_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT, 'forced checkpoint outbox failure'); END
+        """)
+    with pytest.raises(
+        sqlite3.IntegrityError, match="forced checkpoint outbox failure"
+    ):
+        svc.checkpoint_chunk(**args)
+    snapshot = svc.get_fetch(tenant_id="tenant-rollback", fetch_id=created["id"])
+    assert (snapshot["status"], snapshot["version"], snapshot["bytes_verified"]) == (
+        "queued",
+        1,
+        0,
+    )
+    assert snapshot["checkpoints"] == []
+    with db.connect() as conn:
+        usage_sql = "SELECT COUNT(*) FROM svd_b9_usage_ledger WHERE operation = 'checkpoint_chunk'"
+        assert conn.execute(usage_sql).fetchone()[0] == 0
+        conn.execute("DROP TRIGGER fail_checkpoint_outbox")
+    done = svc.checkpoint_chunk(**args)
+    assert svc.checkpoint_chunk(**args)["version"] == done["version"]
+    assert (done["status"], done["bytes_verified"]) == ("completed", 4)
+    with db.connect() as conn:
+        assert conn.execute(usage_sql).fetchone()[0] == 1
