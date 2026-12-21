@@ -1,5 +1,7 @@
 """Verify transfer status over HTTP with persisted credentials and transfers."""
 
+import asyncio
+import json
 from pathlib import Path
 
 from aiohttp import web
@@ -13,6 +15,7 @@ from app.services.prod_auth_guard import (
 from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorService
 from core.prod_batch9.f01_transfer_routes import (
     TRANSFER_COLLECTION_PATH,
+    TRANSFER_EVENTS_PATH,
     mount_transfer_routes,
     TRANSFER_STATUS_PATH,
     mount_transfer_status,
@@ -115,5 +118,66 @@ async def test_queue_through_mounted_route_and_read_location(tmp_path):
             assert read.status == 200
             assert (await read.json())["status"] == "queued"
             assert len(service.list_transfers(tenant_id="owner")) == 1
+    finally:
+        auth.close()
+
+
+async def test_status_stream_updates_after_transition_and_stops_after_revocation(
+    tmp_path,
+):
+    database = tmp_path / "events.db"
+    auth = SqliteAuthRepository(database)
+    secrets = ValidatedSecrets(signing_secret="s" * 32, encryption_key="e" * 32)
+
+    async def next_event(response):
+        assert (
+            await asyncio.wait_for(response.content.readline(), 4) == b"event: status\n"
+        )
+        data = await asyncio.wait_for(response.content.readline(), 4)
+        assert data.startswith(b"data: ")
+        assert await response.content.readline() == b"\n"
+        return json.loads(data[6:])
+
+    try:
+        key_id, token = auth.issue_api_key(
+            tenant_id="owner", actor_id="operator", roles=["operator"]
+        )
+        _, other = auth.issue_api_key(
+            tenant_id="other", actor_id="viewer", roles=["viewer"]
+        )
+        service = MultiStreamQuicAcceleratorService(
+            Batch9SqliteDatabase(
+                database, signing_secret="s" * 32, encryption_key="e" * 32
+            )
+        )
+        _, transfer = service.create_transfer(
+            tenant_id="owner",
+            actor_id="operator",
+            target_url="https://example.com/archive",
+            total_bytes=32,
+        )
+        path = TRANSFER_EVENTS_PATH.format(transfer_id=transfer["id"])
+        app = web.Application()
+        mount_transfer_routes(app, ProdAuthGuard(auth, secrets), service)
+        async with TestClient(TestServer(app)) as client:
+            assert (await client.get(path)).status == 401
+            assert (await client.get(path, headers={"X-API-Key": other})).status == 404
+            async with client.get(path, headers={"X-API-Key": token}) as response:
+                assert response.status == 200
+                assert response.headers["Content-Type"] == "text/event-stream"
+                initial = await next_event(response)
+                assert (initial["status"], initial["version"]) == ("queued", 1)
+                service.transition_transfer(
+                    tenant_id="owner",
+                    actor_id="operator",
+                    transfer_id=transfer["id"],
+                    expected_version=1,
+                    target_status="negotiating_h3",
+                )
+                updated = await next_event(response)
+                assert (updated["status"], updated["version"]) == ("negotiating_h3", 2)
+                auth.revoke_api_key(key_id)
+                assert await asyncio.wait_for(response.content.read(), 4) == b""
+            assert (await client.get(path, headers={"X-API-Key": token})).status == 401
     finally:
         auth.close()

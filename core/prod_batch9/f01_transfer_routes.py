@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from typing import Any
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -19,6 +20,14 @@ TRANSFER_COLLECTION_PATH = (
     "/api/v2/supervideodownloader/multi-stream-http-3-quic-accelerator"
 )
 TRANSFER_STATUS_PATH = TRANSFER_COLLECTION_PATH + "/{transfer_id}"
+TRANSFER_EVENTS_PATH = TRANSFER_STATUS_PATH + "/events"
+
+
+def _public_status(transfer: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: transfer[key]
+        for key in ("id", "status", "version", "protocol", "degraded_fallback_used")
+    }
 
 
 def mount_transfer_status(
@@ -48,17 +57,76 @@ def mount_transfer_status(
             response.headers["Retry-After"] = str(error.retry_after_seconds)
             return response
 
-        return no_store_json(
-            {
-                "id": transfer["id"],
-                "status": transfer["status"],
-                "version": transfer["version"],
-                "protocol": transfer["protocol"],
-                "degraded_fallback_used": transfer["degraded_fallback_used"],
+        return no_store_json(_public_status(transfer))
+
+    async def stream_transfer(request: web.Request) -> web.StreamResponse:
+        async def status() -> dict[str, Any]:
+            principal = guard.authenticate_request(request)
+            return await asyncio.to_thread(
+                service.get_transfer,
+                tenant_id=principal.tenant_id,
+                transfer_id=request.match_info["transfer_id"],
+            )
+
+        try:
+            transfer = await status()
+        except AuthGuardError as error:
+            response = error.to_response()
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        except ResourceNotFoundError:
+            return no_store_json({"code": "TRANSFER_NOT_FOUND"}, status=404)
+        except (CircuitOpenError, RateLimitExceededError) as error:
+            code = 503 if isinstance(error, CircuitOpenError) else 429
+            response = no_store_json({"code": error.code}, status=code)
+            response.headers["Retry-After"] = str(error.retry_after_seconds)
+            return response
+
+        response = web.StreamResponse(
+            headers={
+                "Content-Type": "text/event-stream",
+                "Cache-Control": "no-store",
             }
         )
+        try:
+            await response.prepare(request)
+            previous = None
+            # Bounded snapshot stream. Reconnect reads today's state rather than
+            # promising a complete event history. Polls use the same quota as GET.
+            for index in range(10):
+                if index:
+                    await asyncio.sleep(1)
+                    if request.transport is None or request.transport.is_closing():
+                        break
+                    transfer = await status()
+                if previous != transfer["version"]:
+                    data = json.dumps(_public_status(transfer), separators=(",", ":"))
+                    await asyncio.wait_for(
+                        response.write(f"event: status\ndata: {data}\n\n".encode()),
+                        timeout=2,
+                    )
+                    previous = transfer["version"]
+                if transfer["status"] == "completed":
+                    break
+        except (
+            AuthGuardError,
+            ResourceNotFoundError,
+            CircuitOpenError,
+            RateLimitExceededError,
+        ):
+            # Headers are already sent. End without disclosing new status;
+            # reconnect applies authentication and quota before opening again.
+            pass
+        except (ConnectionError, TimeoutError):
+            return response
+        try:
+            await response.write_eof()
+        except ConnectionError:
+            pass
+        return response
 
     app.router.add_get(TRANSFER_STATUS_PATH, get_transfer)
+    app.router.add_get(TRANSFER_EVENTS_PATH, stream_transfer, allow_head=False)
 
 
 def mount_transfer_routes(
