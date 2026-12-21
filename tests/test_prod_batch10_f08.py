@@ -327,3 +327,31 @@ def test_rate_limiter_and_circuit_breaker_guards(tmp_path: Path) -> None:
     breaker.record_failure("tenant-cb")
     with pytest.raises(CircuitOpenError):
         svc_cb.list_scanners(tenant_id="tenant-cb")
+
+
+def test_scan_budget_rejects_oversized_input_without_creating_a_verdict(tmp_path):
+    db, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "budget", "actor_id": "operator"}
+    _, scanner = svc.create_scanner(
+        **identity, scanner_name="size-bound", ram_quota_mb=32
+    )
+    args = identity | {"scanner_id": scanner["id"], "artifact_name": "fixture.bin"}
+    with pytest.raises(DomainValidationError) as oversized:
+        svc.scan_artifact(**args, artifact_bytes=b"x" * (16 * 1024**2 + 1))
+    assert oversized.value.code == "SCAN_INPUT_TOO_LARGE"
+    with db.connect() as conn:
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b10_f08_quarantine_records"
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b10_usage_ledger WHERE operation = 'scan_artifact'"
+            ).fetchone()[0]
+            == 0
+        )
+    assert (
+        svc.scan_artifact(**args, artifact_bytes=b"short fixture")["verdict"] == "clean"
+    )
