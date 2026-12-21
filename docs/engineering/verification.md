@@ -83,3 +83,8 @@ under the same access and retention rules as the source database.
 To rehearse recovery, copy the snapshot to a separate, restricted staging
 location and run the migration and startup commands against that copy. Never
 overwrite a database that a live process has open.
+
+The local recovery test exercises an isolated restore, application startup,
+and persisted tenant and revocation state. Before rollout, repeat the drill
+in the target staging environment with approved data and verify the mounted
+product routes. A successful local rehearsal is not a deployment sign-off.

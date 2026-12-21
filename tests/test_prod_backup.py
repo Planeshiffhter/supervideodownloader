@@ -61,3 +61,42 @@ def test_backup_fails_without_modifying_existing_files(tmp_path):
     assert exists.returncode != 0
     assert "already exists" in exists.stderr
     assert output.read_bytes() == b"prior snapshot"
+
+
+async def test_recovery_starts_application_and_preserves_tenant_credentials(tmp_path):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from app.services.prod_auth_guard import SqliteAuthRepository
+    from core.prod_platform.runtime import create_application
+
+    source = tmp_path / "live.db"
+    snapshot = tmp_path / "snapshot.db"
+    recovered = tmp_path / "stage" / "restored.db"
+    recovered.parent.mkdir()
+
+    async with TestClient(TestServer(create_application(source))) as client:
+        assert (await client.get("/healthz")).status == 200
+        with closing(SqliteAuthRepository(source)) as auth:
+            _, owner = auth.issue_api_key(
+                tenant_id="team-a", actor_id="operator", roles=["operator"]
+            )
+            revoked_id, revoked = auth.issue_api_key(
+                tenant_id="team-b", actor_id="viewer", roles=["viewer"]
+            )
+            auth.revoke_api_key(revoked_id)
+        result = run_backup(source, snapshot)
+        assert result.returncode == 0, result.stderr
+
+    # Recover to a different location, never replace files used by the source.
+    result = run_backup(snapshot, recovered)
+    assert result.returncode == 0, result.stderr
+    async with TestClient(TestServer(create_application(recovered))) as client:
+        assert (await client.get("/healthz")).status == 200
+        with closing(SqliteAuthRepository(recovered)) as auth:
+            principal = auth.lookup_api_key(owner)
+            assert principal is not None
+            assert principal.tenant_id == "team-a"
+            assert principal.actor_id == "operator"
+            assert auth.lookup_api_key(revoked) is None
+        with closing(sqlite3.connect(recovered)) as db:
+            assert db.execute("PRAGMA foreign_key_check").fetchall() == []
