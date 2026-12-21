@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -365,3 +366,81 @@ def test_rate_limiter_enforcement(tmp_path: Path) -> None:
     )
     with pytest.raises(RateLimitExceededError):
         service.list_hooks(tenant_id="tenant-rl")
+
+
+def test_hook_policy_guards_new_deliveries_but_preserves_replay(service, db):
+    person = {"tenant_id": "tenant-a", "actor_id": "operator"}
+    _, hook = service.create_hook(
+        **person,
+        hook_name="Media notification",
+        webhook_url="https://hooks.example.com/media",
+        trigger_events=["download.completed"],
+        max_retries=2,
+    )
+    args = person | {
+        "hook_id": hook["id"],
+        "delivery_key": "first",
+        "event_name": "download.completed",
+        "payload": {"asset_id": "asset-1"},
+    }
+    with pytest.raises(DomainValidationError) as unexpected:
+        service.dispatch_delivery(**(args | {"event_name": "download.started"}))
+    assert unexpected.value.code == "HOOK_EVENT_NOT_CONFIGURED"
+    receipt = service.dispatch_delivery(**args)
+    with pytest.raises(DomainValidationError) as conflict:
+        service.dispatch_delivery(**(args | {"event_name": "download.started"}))
+    assert conflict.value.code == "DELIVERY_KEY_EVENT_CONFLICT"
+    service.update_hook(
+        **person, hook_id=hook["id"], expected_version=1, status="paused"
+    )
+    with pytest.raises(DomainValidationError) as paused:
+        service.dispatch_delivery(**(args | {"delivery_key": "second"}))
+    assert paused.value.code == "HOOK_NOT_ACTIVE"
+    replay = service.dispatch_delivery(**args)
+    assert replay["deduplicated"] is True
+    assert replay["delivery_id"] == receipt["delivery_id"]
+    with db.connect() as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM svd_b10_f07_hook_deliveries").fetchone()[
+                0
+            ]
+            == 1
+        )
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b10_usage_ledger WHERE operation = 'dispatch_delivery'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_parallel_hook_replay_creates_one_delivery(service, db):
+    identity = {"tenant_id": "tenant-a", "actor_id": "worker"}
+    _, hook = service.create_hook(
+        **identity,
+        hook_name="Media callback",
+        webhook_url="https://hooks.example.com/ready",
+        trigger_events=["download.completed"],
+        max_retries=1,
+    )
+
+    def submit(_):
+        return service.dispatch_delivery(
+            **identity,
+            hook_id=hook["id"],
+            delivery_key="same-delivery",
+            event_name="download.completed",
+            payload={"asset_id": "same-asset"},
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        first, second = threads.map(submit, range(2))
+    assert first["delivery_id"] == second["delivery_id"]
+    assert sorted([first["deduplicated"], second["deduplicated"]]) == [False, True]
+    with db.connect() as conn:
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b10_usage_ledger WHERE operation = 'dispatch_delivery'"
+            ).fetchone()[0]
+            == 1
+        )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+from contextlib import closing
 from typing import Any
 
 from core.prod_batch10.repositories import (
@@ -302,7 +303,8 @@ class PostDownloadHooksService:
         )
         new_status = _validate_status(status) if status is not None else None
 
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_core_f07_state_f07
@@ -444,7 +446,8 @@ class PostDownloadHooksService:
         self.db.rate_limiter.consume(clean_tenant)
         self.db.circuit_breaker.check(clean_tenant)
 
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             hook_row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_core_f07_state_f07
@@ -465,7 +468,22 @@ class PostDownloadHooksService:
                 (clean_tenant, clean_hook_id, clean_delivery_key),
             ).fetchone()
             if existing is not None:
+                if existing["event_name"] != clean_event_name:
+                    raise DomainValidationError(
+                        "Delivery key was already used for a different event.",
+                        code="DELIVERY_KEY_EVENT_CONFLICT",
+                    )
                 return _serialize_delivery(existing, deduplicated=True)
+
+            if hook_row["status"] != "active":
+                raise DomainValidationError(
+                    "New deliveries require an active hook.", code="HOOK_NOT_ACTIVE"
+                )
+            if clean_event_name not in json.loads(hook_row["trigger_events_json"]):
+                raise DomainValidationError(
+                    "Event is not configured for this hook.",
+                    code="HOOK_EVENT_NOT_CONFIGURED",
+                )
 
             max_retries = int(hook_row["max_retries"])
             failed = simulate_transient_failures > max_retries
