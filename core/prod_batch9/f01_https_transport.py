@@ -10,6 +10,9 @@ from tempfile import TemporaryDirectory
 from urllib.parse import SplitResult, quote, urlsplit
 
 
+MAX_TRANSFER_BYTES = 256 * 1024**2
+
+
 class TransportError(RuntimeError):
     """The endpoint or transfer did not satisfy the transport contract."""
 
@@ -60,7 +63,7 @@ def fetch_verified_asset(
         raise TransportError("Target is outside the approved HTTPS origin.")
     if (
         type(expected_bytes) is not int
-        or not 1 <= expected_bytes <= 256 * 1024**2
+        or not 1 <= expected_bytes <= MAX_TRANSFER_BYTES
         or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256)
     ):
         raise TransportError("A bounded byte count and a SHA-256 digest are required.")

@@ -13,6 +13,7 @@ from app.services.prod_auth_guard import (
     SqliteAuthRepository,
     ValidatedSecrets,
 )
+from core.prod_batch9.f01_https_transport import MAX_TRANSFER_BYTES
 from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorService
 from core.prod_batch9.f01_transfer_routes import (
     TRANSFER_CANCEL_PATH,
@@ -111,6 +112,15 @@ async def test_queue_through_mounted_route_and_read_location(tmp_path):
                 await submit(body | {"target_url": "https://["}, headers)
             ).status == 400
 
+            oversized = await submit(
+                body | {"total_bytes": MAX_TRANSFER_BYTES + 1}, headers
+            )
+            assert oversized.status == 422
+            assert await oversized.json() == {
+                "code": "TRANSFER_TOO_LARGE",
+                "max_bytes": MAX_TRANSFER_BYTES,
+            }
+            assert not service.list_transfers(tenant_id="owner")
             first = await submit(body, headers)
             replay = await submit(body, headers)
             assert first.status == replay.status == 201

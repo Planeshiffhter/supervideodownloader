@@ -15,7 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from app.services.prod_auth_guard import AuthConfigurationError, load_validated_secrets
-from core.prod_batch9.f01_https_transport import TransportError, fetch_verified_asset
+from core.prod_batch9.f01_https_transport import (
+    MAX_TRANSFER_BYTES,
+    TransportError,
+    fetch_verified_asset,
+)
 from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorService
 from core.prod_batch9.repositories import (
     Batch9Error,
@@ -143,6 +147,10 @@ def run_one(
         )
 
     if not resume_publication:
+        if not 1 <= expected_bytes <= MAX_TRANSFER_BYTES:
+            raise DomainValidationError(
+                f"Transfer size must be between 1 and {MAX_TRANSFER_BYTES} bytes."
+            )
         # The optimistic version and SQLite write lock allow only one claim.
         advance("negotiating_h3")
         try:

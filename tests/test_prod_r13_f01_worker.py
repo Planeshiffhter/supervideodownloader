@@ -381,3 +381,20 @@ def test_worker_checks_output_access_before_claiming(work, monkeypatch):
     receipt = f01_worker.run_one(service, **(arguments | {"output_dir": output}))
     assert (output / receipt["artifact"]).read_bytes() == BYTES
     assert calls == [URL]
+
+
+def test_worker_does_not_claim_an_older_oversized_job(work, monkeypatch):
+    service, args = work
+    limit = f01_worker.MAX_TRANSFER_BYTES
+    _, job = service.create_transfer(
+        tenant_id="owner", actor_id="operator", target_url=URL, total_bytes=limit + 1
+    )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the worker contacted transport for an oversized job")
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", unexpected)
+    with pytest.raises(DomainValidationError, match=f"between 1 and {limit}"):
+        f01_worker.run_one(service, **(args | {"transfer_id": job["id"]}))
+    pending = service.get_transfer(tenant_id="owner", transfer_id=job["id"])
+    assert (pending["status"], pending["version"]) == ("queued", 1)

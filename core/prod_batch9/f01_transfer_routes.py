@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from app.services.prod_auth_guard import AuthGuardError, ProdAuthGuard, no_store_json
+from core.prod_batch9.f01_https_transport import MAX_TRANSFER_BYTES
 from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorService
 from core.prod_batch9.repositories import (
     CircuitOpenError,
@@ -187,6 +188,11 @@ def mount_transfer_routes(
                 or not 1 <= streams <= 64
             ):
                 return no_store_json({"code": "INVALID_PAYLOAD"}, status=400)
+            if total > MAX_TRANSFER_BYTES:
+                return no_store_json(
+                    {"code": "TRANSFER_TOO_LARGE", "max_bytes": MAX_TRANSFER_BYTES},
+                    status=422,
+                )
             try:
                 parsed = urlsplit(url)
                 parsed.port
