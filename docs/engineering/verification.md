@@ -128,8 +128,15 @@ The host needs curl 8.4+ with HTTP/2 support and trusted certificates for the
 approved origin. The job URL must match the operator-approved URL exactly.
 The worker runs one job, not a daemon; it does not run automatically on API
 submission. The resulting local artifact is not served by the queue API.
-Compare its receipt and status. If a process stops after the artifact is
-published but before the receipt is written, reconcile the file and job
-manually; a retry does not overwrite the file. Do not expose this command as a
-remote job-execution endpoint. External staging, HTTP/3 success, range
-parallelism and crash recovery still require verification.
+Compare its receipt and status. The worker stages the file beside the
+destination and writes a verified digest to the job before publishing it.
+If it stops after reaching `verified`, rerun the same command with
+`--resume-publication`. Recovery rechecks the saved digest and byte count,
+does not contact the origin again, and refuses to replace unrelated files.
+It can also return the existing receipt for a previously completed job.
+
+If the job never reached `verified`, reconcile its pending file and database
+state manually before retrying; the worker does not infer verified state.
+Do not expose this command as a remote job-execution endpoint. External
+staging, successful HTTP/3, range parallelism, and power-loss recovery still
+require verification.
