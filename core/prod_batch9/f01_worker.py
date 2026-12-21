@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -21,6 +23,27 @@ from core.prod_batch9.repositories import (
 )
 
 
+def _check_artifact(path: Path, *, expected_bytes: int, expected_sha256: str) -> None:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != expected_bytes:
+        raise TransportError(
+            "The staged or published artifact is missing or has the wrong size."
+        )
+    with path.open("rb") as stream:
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    if not hmac.compare_digest(actual, expected_sha256):
+        raise TransportError("The file does not match the verified job digest.")
+
+
+def _same_artifact(staged: Path, artifact: Path) -> bool:
+    return (
+        not staged.is_symlink()
+        and not artifact.is_symlink()
+        and staged.is_file()
+        and artifact.is_file()
+        and staged.samefile(artifact)
+    )
+
+
 def run_one(
     service: MultiStreamQuicAcceleratorService,
     *,
@@ -31,6 +54,7 @@ def run_one(
     expected_sha256: str,
     output_dir: Path,
     ca_bundle: Path | None = None,
+    resume_publication: bool = False,
 ) -> dict[str, Any]:
     """Claim one queued job, verify the response, and persist its result."""
     if not re.fullmatch(r"f01_tx_[0-9a-f]{16}", transfer_id) or not re.fullmatch(
@@ -40,11 +64,27 @@ def run_one(
     if not output_dir.is_dir():
         raise DomainValidationError("A private, existing output directory is required.")
     artifact = output_dir / (transfer_id + ".bin")
-    if os.path.lexists(artifact):
-        raise FileExistsError("The artifact already exists; reconcile before retrying.")
+    staged = output_dir / ("." + transfer_id + ".pending")
+    digest = expected_sha256.lower()
+    if not resume_publication and (
+        os.path.lexists(artifact) or os.path.lexists(staged)
+    ):
+        raise FileExistsError(
+            "An artifact file already exists; reconcile before retrying."
+        )
 
     transfer = service.get_transfer(tenant_id=tenant_id, transfer_id=transfer_id)
-    if transfer["status"] != "queued" or transfer["target_url"] != approved_url:
+    expected_bytes = transfer["payload"]["total_bytes"]
+    if transfer["target_url"] != approved_url:
+        raise DomainValidationError("The job is not queued for the approved URL.")
+    if resume_publication:
+        if transfer["status"] not in {"verified", "completed"} or (
+            transfer["payload"].get("artifact_sha256") != digest
+        ):
+            raise DomainValidationError(
+                "The job has no matching verified artifact receipt."
+            )
+    elif transfer["status"] != "queued":
         raise DomainValidationError("The job is not queued for the approved URL.")
 
     def advance(status: str, digest: str | None = None) -> None:
@@ -58,27 +98,37 @@ def run_one(
             artifact_sha256=digest,
         )
 
-    # The optimistic version and SQLite write lock allow only one worker to claim.
-    advance("negotiating_h3")
-    try:
-        protocol = fetch_verified_asset(
-            approved_url,
-            artifact,
-            approved_origin=approved_origin,
-            expected_bytes=transfer["payload"]["total_bytes"],
-            expected_sha256=expected_sha256,
-            ca_bundle=ca_bundle,
-        )
-    except (TransportError, OSError):
-        advance("degraded")
-        raise
+    if not resume_publication:
+        # The optimistic version and SQLite write lock allow only one claim.
+        advance("negotiating_h3")
+        try:
+            protocol = fetch_verified_asset(
+                approved_url,
+                staged,
+                approved_origin=approved_origin,
+                expected_bytes=expected_bytes,
+                expected_sha256=digest,
+                ca_bundle=ca_bundle,
+            )
+        except (TransportError, OSError):
+            advance("degraded")
+            raise
+        advance("fallback_h2" if protocol == "HTTP/2" else "streaming")
+        advance("verified", digest)
 
-    # No state is marked completed unless the transport published verified bytes.
-    # If the process dies after publishing but before committing the receipt, leave
-    # the file intact and refuse to overwrite it on retry.
-    advance("fallback_h2" if protocol == "HTTP/2" else "streaming")
-    advance("verified")
-    advance("completed", expected_sha256.lower())
+    if transfer["status"] == "verified":
+        _check_artifact(staged, expected_bytes=expected_bytes, expected_sha256=digest)
+        try:
+            os.link(staged, artifact, follow_symlinks=False)
+        except FileExistsError:
+            if not _same_artifact(staged, artifact):
+                raise FileExistsError("Refusing to replace an unrelated artifact file.")
+        advance("completed", digest)
+    else:
+        _check_artifact(artifact, expected_bytes=expected_bytes, expected_sha256=digest)
+    if _same_artifact(staged, artifact):
+        staged.unlink(missing_ok=True)
+    protocol = "HTTP/2" if transfer["protocol"] == "http2_tls_fallback" else "HTTP/3"
     return {
         "id": transfer_id,
         "status": transfer["status"],
@@ -98,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--ca-bundle", type=Path)
+    parser.add_argument("--resume-publication", action="store_true")
     args = parser.parse_args(argv)
     try:
         if not args.database.is_file():
@@ -119,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             expected_sha256=args.sha256,
             output_dir=args.output_dir,
             ca_bundle=args.ca_bundle,
+            resume_publication=args.resume_publication,
         )
     except (
         AuthConfigurationError,

@@ -118,3 +118,88 @@ def test_failed_outbox_write_rolls_back_job_claim(work, monkeypatch):
             db.execute("SELECT count(*) FROM svd_b9_usage_ledger").fetchone()[0]
             == before
         )
+
+
+def test_worker_recovers_publication_without_fetching_again(work, monkeypatch):
+    service, arguments = work
+    calls = []
+
+    def transfer(url, destination, **options):
+        calls.append(url)
+        destination.write_bytes(BYTES)
+        return "HTTP/2"
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", transfer)
+    with closing(service.db.connect()) as db:
+        db.execute("""
+            CREATE TRIGGER stop_completion BEFORE UPDATE
+            ON supervideodownloader_core_f01_state_f01
+            WHEN NEW.status = 'completed'
+            BEGIN SELECT RAISE(ABORT, 'test stop before completion'); END
+        """)
+        db.commit()
+    with pytest.raises(sqlite3.IntegrityError, match="test stop before completion"):
+        f01_worker.run_one(service, **arguments)
+
+    transfer_id = arguments["transfer_id"]
+    folder = arguments["output_dir"]
+    artifact = folder / (transfer_id + ".bin")
+    staged = folder / ("." + transfer_id + ".pending")
+    assert artifact.samefile(staged)
+    job = service.get_transfer(tenant_id="owner", transfer_id=transfer_id)
+    assert (job["status"], job["payload"]["artifact_sha256"]) == (
+        "verified",
+        arguments["expected_sha256"],
+    )
+    with closing(service.db.connect()) as db:
+        db.execute("DROP TRIGGER stop_completion")
+        db.commit()
+    reopened = MultiStreamQuicAcceleratorService(
+        Batch9SqliteDatabase(
+            service.db.db_path, signing_secret="s" * 32, encryption_key="e" * 32
+        )
+    )
+
+    # A different, pre-existing file must not be treated as our publication.
+    artifact.unlink()
+    artifact.write_bytes(BYTES)
+    with pytest.raises(FileExistsError, match="unrelated artifact"):
+        f01_worker.run_one(reopened, **arguments, resume_publication=True)
+    assert artifact.read_bytes() == BYTES
+    artifact.unlink()
+
+    staged.write_bytes(b"x" * len(BYTES))
+    with pytest.raises(TransportError, match="verified job digest"):
+        f01_worker.run_one(reopened, **arguments, resume_publication=True)
+    assert not artifact.exists()
+    staged.write_bytes(BYTES)
+
+    result = f01_worker.run_one(reopened, **arguments, resume_publication=True)
+    assert result["status"] == "completed"
+    assert artifact.read_bytes() == BYTES
+    assert not staged.exists()
+    assert f01_worker.run_one(reopened, **arguments, resume_publication=True) == result
+    assert calls == [URL]
+
+
+def test_new_attempt_does_not_inherit_previous_fallback(work, monkeypatch):
+    service, arguments = work
+    version = 1
+    for status in ("fallback_h2", "degraded", "queued"):
+        job = service.transition_transfer(
+            tenant_id="owner",
+            actor_id="operator",
+            transfer_id=arguments["transfer_id"],
+            expected_version=version,
+            target_status=status,
+        )
+        version = job["version"]
+
+    def transfer(url, destination, **options):
+        destination.write_bytes(BYTES)
+        return "HTTP/3"
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", transfer)
+    assert f01_worker.run_one(service, **arguments)["protocol"] == "HTTP/3"
+    job = service.get_transfer(tenant_id="owner", transfer_id=arguments["transfer_id"])
+    assert job["degraded_fallback_used"] is False

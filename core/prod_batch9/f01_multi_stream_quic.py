@@ -303,12 +303,12 @@ class MultiStreamQuicAcceleratorService:
         self.db.rate_limiter.consume(tenant_id)
         self.db.circuit_breaker.check(tenant_id)
         if artifact_sha256 is not None and (
-            target_status != "completed"
+            target_status not in {"verified", "completed"}
             or simulate_udp_block
             or not re.fullmatch(r"[0-9a-f]{64}", artifact_sha256)
         ):
             raise DomainValidationError(
-                "The artifact digest is only valid for completion."
+                "The artifact digest is only valid for verification and completion."
             )
         now = utc_now_iso()
         with closing(self.db.connect()) as conn, conn:
@@ -336,21 +336,23 @@ class MultiStreamQuicAcceleratorService:
                     f"Invalid state transition '{current_status}' -> '{effective_status}'.",
                     code="INVALID_STATE_TRANSITION",
                 )
-            protocol = (
-                "http2_tls_fallback"
-                if effective_status == "fallback_h2"
-                else str(row["protocol"])
-            )
-            degraded_flag = (
-                1
-                if effective_status == "fallback_h2"
-                else int(row["degraded_fallback_used"])
-            )
+            if effective_status == "fallback_h2":
+                protocol, degraded_flag = "http2_tls_fallback", 1
+            elif effective_status == "queued":
+                protocol, degraded_flag = "http3_quic", 0
+            else:
+                protocol = str(row["protocol"])
+                degraded_flag = int(row["degraded_fallback_used"])
             new_checksum = sha256_hex(
                 f"{transfer_id}|{tenant_id}|{row['audit_checksum']}|{effective_status}|{protocol}|{current_ver + 1}".encode()
             )
             payload = json.loads(row["payload_json"])
             if artifact_sha256 is not None:
+                prior_digest = payload.get("artifact_sha256")
+                if prior_digest is not None and prior_digest != artifact_sha256:
+                    raise DomainValidationError(
+                        "The artifact digest changed after verification."
+                    )
                 payload["artifact_sha256"] = artifact_sha256
             conn.execute(
                 """
