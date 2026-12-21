@@ -128,6 +128,7 @@ def fetch_verified_asset(
                 if "HTTP3" in support
                 else [("--http2", "2")]
             )
+            quic_failure = None
             for mode, protocol in modes:
                 result = subprocess.run(
                     [*flags, mode, "--output", str(pending), "--url", normalized_url],
@@ -142,10 +143,18 @@ def fetch_verified_asset(
                             "The origin did not return the required HTTPS protocol and status."
                         )
                     break
-                if protocol != "3" or result.returncode not in {7, 28, 95, 96}:
-                    raise TransportError(
-                        f"HTTPS transfer failed (curl status {result.returncode})."
-                    )
+                if protocol == "3" and result.returncode in {7, 28, 95, 96}:
+                    quic_failure = result.returncode
+                    continue
+                earlier = (
+                    f" after HTTP/3 failed (curl status {quic_failure})"
+                    if quic_failure is not None
+                    else ""
+                )
+                raise TransportError(
+                    f"HTTP/{protocol} transfer failed"
+                    f" (curl status {result.returncode}){earlier}."
+                )
             else:
                 raise TransportError("No HTTPS transfer completed.")
         except (OSError, subprocess.SubprocessError) as error:

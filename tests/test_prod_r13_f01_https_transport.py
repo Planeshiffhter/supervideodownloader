@@ -116,3 +116,45 @@ def test_fetch_verified_asset_uses_http2_and_rejects_wrong_digest(tmp_path):
         finally:
             child.terminate()
             child.wait(timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("results", "attempts", "error"),
+    [
+        (
+            [28, 7],
+            ["--http3-only", "--http2"],
+            r"HTTP/2.*curl status 7.*HTTP/3.*curl status 28",
+        ),
+        ([60], ["--http3-only"], r"HTTP/3.*curl status 60"),
+    ],
+)
+def test_transport_retains_both_errors_but_never_falls_back_on_bad_cert(
+    tmp_path, monkeypatch, results, attempts, error
+):
+    observed = []
+    pending_codes = iter(results)
+
+    def run(args, **opts):
+        if "--version" in args:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="curl 8.14.1\nFeatures: HTTP2 HTTP3\n"
+            )
+        observed.append(next(arg for arg in args if arg in attempts))
+        return subprocess.CompletedProcess(
+            args, next(pending_codes), stdout="", stderr="must not be exposed"
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+    target = tmp_path / "artifact.bin"
+    with pytest.raises(TransportError, match=error) as caught:
+        fetch_verified_asset(
+            "https://approved.example/asset",
+            target,
+            approved_origin="https://approved.example",
+            expected_bytes=len(PAYLOAD),
+            expected_sha256=hashlib.sha256(PAYLOAD).hexdigest(),
+        )
+    assert "must not be exposed" not in str(caught.value)
+    assert observed == attempts
+    assert not target.exists()
