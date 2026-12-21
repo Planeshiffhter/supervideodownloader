@@ -112,7 +112,15 @@ a temporary database and exercises queue persistence across a restart.
 ### One approved F01 job
 
 On a composed build containing the F01 worker, provision a private writable
-artifact directory on a filesystem that supports hard links. Queue a job in the
+artifact directory on a filesystem that supports hard links. On POSIX,
+create it as the worker account with mode `0700`. The worker rejects a
+symlink, a different owner, or any group/other permissions. Use a parent
+path controlled by the worker or a trusted administrator. On Windows,
+configure the folder ACL for the worker account; POSIX checks do not
+validate Windows ACLs. Keep the directory outside web roots and shared
+storage, and do not expose these files before quarantine checks.
+
+Queue a job in the
 console or API using an operator credential. Verify the source is authorized
 and obtain its expected size and SHA-256 from a trusted source independently of
 the download. From the same service account and queue database, run:
