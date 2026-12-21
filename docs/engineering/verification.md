@@ -45,6 +45,16 @@ or a migration fails. Re-running the current migration catalog after success is
 safe; it does not reset existing data. Start the service only after the command
 exits successfully.
 
+For a local process smoke test, launch the loopback health service and check
+that it only responds after startup migrations succeed:
+
+```sh
+uv run --no-sync python -m core.prod_platform serve --database /path/to/production.sqlite --port 8080
+curl --fail http://127.0.0.1:8080/healthz
+```
+
+This listener binds only to loopback and does not mount the transfer API.
+
 ## 2. Exact 4-Layer 100% Completion Checklist
 
 1. **Layer 1 — Real Persistence & Migrations:** Normalized SQLite/SQL `IF NOT EXISTS` DDL migration in `db/migrations/` + live SQL repository classes using parameterized queries (`sqlite3` WAL mode). Zero volatile in-memory `dict`/`list` runtime adapters in production routes.

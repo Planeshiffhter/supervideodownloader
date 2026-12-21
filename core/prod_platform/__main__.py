@@ -1,4 +1,4 @@
-"""Production database maintenance commands."""
+"""Production database maintenance and local HTTP commands."""
 
 from __future__ import annotations
 
@@ -16,7 +16,22 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     migrate = commands.add_parser("migrate", help="Apply the production SQLite schema")
     migrate.add_argument("--database", required=True, type=Path)
+    serve = commands.add_parser(
+        "serve", help="Start the loopback production health service"
+    )
+    serve.add_argument("--database", required=True, type=Path)
+    serve.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
+
+    if args.command == "serve":
+        if not 1 <= args.port <= 65535:
+            serve.error("--port must be between 1 and 65535")
+        from aiohttp import web
+
+        from core.prod_platform.runtime import create_application
+
+        web.run_app(create_application(args.database), host="127.0.0.1", port=args.port)
+        return 0
 
     try:
         report = apply_all_migrations(args.database)

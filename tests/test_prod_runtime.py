@@ -1,6 +1,13 @@
 """Exercise application startup through a real local HTTP listener."""
 
+import json
+import socket
 import sqlite3
+import subprocess
+import sys
+import time
+from urllib.error import URLError
+from urllib.request import urlopen
 from pathlib import Path
 
 import pytest
@@ -33,3 +40,46 @@ async def test_start_rejects_invalid_database(tmp_path: Path) -> None:
         assert not runner.sites
     finally:
         await runner.cleanup()
+
+
+def test_serve_command_starts_and_stops_http_process(tmp_path: Path) -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    path = tmp_path / "cli.db"
+    command = [
+        sys.executable,
+        "-m",
+        "core.prod_platform",
+        "serve",
+        "--database",
+        str(path),
+        "--port",
+        str(port),
+    ]
+    with subprocess.Popen(
+        command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+    ) as child:
+        try:
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    with urlopen(
+                        f"http://127.0.0.1:{port}/healthz", timeout=1
+                    ) as resource:
+                        assert resource.status == 200
+                        assert json.load(resource) == {"status": "ok"}
+                    break
+                except URLError:
+                    if child.poll() is not None or time.monotonic() >= deadline:
+                        pytest.fail("The production HTTP process did not become ready.")
+                    time.sleep(0.05)
+            assert path.exists()
+        finally:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
