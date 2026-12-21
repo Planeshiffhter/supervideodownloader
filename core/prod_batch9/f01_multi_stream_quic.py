@@ -229,6 +229,26 @@ class MultiStreamQuicAcceleratorService:
             ).fetchall()
         return [self._serialize_row(r) for r in rows]
 
+    def list_transfer_statuses(self, *, tenant_id: str) -> list[dict[str, Any]]:
+        """Summarize up to 100 recent tenant jobs without selecting transfer URLs."""
+        self.db.rate_limiter.consume(tenant_id, cost=0.5)
+        self.db.circuit_breaker.check(tenant_id)
+        with closing(self.db.connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, status, version, protocol, degraded_fallback_used
+                FROM supervideodownloader_core_f01_state_f01
+                WHERE tenant_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 100
+                """,
+                (tenant_id,),
+            ).fetchall()
+        return [
+            {**dict(row), "degraded_fallback_used": bool(row["degraded_fallback_used"])}
+            for row in rows
+        ]
+
     def get_transfer(self, *, tenant_id: str, transfer_id: str) -> dict[str, Any]:
         self.db.rate_limiter.consume(tenant_id, cost=0.5)
         self.db.circuit_breaker.check(tenant_id)

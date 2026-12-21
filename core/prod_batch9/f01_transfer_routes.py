@@ -19,6 +19,7 @@ from core.prod_batch9.repositories import (
 TRANSFER_COLLECTION_PATH = (
     "/api/v2/supervideodownloader/multi-stream-http-3-quic-accelerator"
 )
+TRANSFER_LIST_PATH = TRANSFER_COLLECTION_PATH + "/transfers"
 TRANSFER_STATUS_PATH = TRANSFER_COLLECTION_PATH + "/{transfer_id}"
 TRANSFER_EVENTS_PATH = TRANSFER_STATUS_PATH + "/events"
 
@@ -136,6 +137,23 @@ def mount_transfer_routes(
 ) -> None:
     """Mount job submission and tenant-scoped status without starting a worker."""
 
+    async def list_transfers(request: web.Request) -> web.Response:
+        try:
+            principal = guard.authenticate_request(request)
+            items = await asyncio.to_thread(
+                service.list_transfer_statuses, tenant_id=principal.tenant_id
+            )
+        except AuthGuardError as error:
+            response = error.to_response()
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        except (CircuitOpenError, RateLimitExceededError) as error:
+            status = 503 if isinstance(error, CircuitOpenError) else 429
+            response = no_store_json({"code": error.code}, status=status)
+            response.headers["Retry-After"] = str(error.retry_after_seconds)
+            return response
+        return no_store_json({"items": items, "limit": 100})
+
     async def queue_transfer(request: web.Request) -> web.Response:
         try:
             principal = guard.authenticate_request(request, required_role="operator")
@@ -209,5 +227,7 @@ def mount_transfer_routes(
         )
         return result
 
+    app.router.add_get(TRANSFER_LIST_PATH, list_transfers)
+    app.router.add_post(TRANSFER_LIST_PATH, queue_transfer)
     mount_transfer_status(app, guard, service)
     app.router.add_post(TRANSFER_COLLECTION_PATH, queue_transfer)

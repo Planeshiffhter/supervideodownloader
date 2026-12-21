@@ -16,6 +16,7 @@ from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorSer
 from core.prod_batch9.f01_transfer_routes import (
     TRANSFER_COLLECTION_PATH,
     TRANSFER_EVENTS_PATH,
+    TRANSFER_LIST_PATH,
     mount_transfer_routes,
     TRANSFER_STATUS_PATH,
     mount_transfer_status,
@@ -179,5 +180,50 @@ async def test_status_stream_updates_after_transition_and_stops_after_revocation
                 auth.revoke_api_key(key_id)
                 assert await asyncio.wait_for(response.content.read(), 4) == b""
             assert (await client.get(path, headers={"X-API-Key": token})).status == 401
+    finally:
+        auth.close()
+
+
+async def test_console_collection_queues_and_lists_only_owned_summaries(tmp_path):
+    database = tmp_path / "collection.db"
+    auth = SqliteAuthRepository(database)
+    secrets = ValidatedSecrets(signing_secret="s" * 32, encryption_key="e" * 32)
+    try:
+        _, operator = auth.issue_api_key(
+            tenant_id="a", actor_id="a", roles=["operator"]
+        )
+        _, viewer = auth.issue_api_key(tenant_id="b", actor_id="b", roles=["viewer"])
+        service = MultiStreamQuicAcceleratorService(
+            Batch9SqliteDatabase(
+                database, signing_secret="s" * 32, encryption_key="e" * 32
+            )
+        )
+        app = web.Application()
+        mount_transfer_routes(app, ProdAuthGuard(auth, secrets), service)
+        headers = {"X-API-Key": operator, "Idempotency-Key": "console-1"}
+        async with TestClient(TestServer(app)) as client:
+            assert (await client.get(TRANSFER_LIST_PATH)).status == 401
+            create = await client.post(
+                TRANSFER_LIST_PATH,
+                headers=headers,
+                json={"target_url": "https://example.com/archive", "total_bytes": 8},
+            )
+            assert create.status == 201
+            receipt = await create.json()
+            owner = await client.get(TRANSFER_LIST_PATH, headers=headers)
+            assert owner.status == 200
+            assert await owner.json() == {
+                "items": [
+                    {
+                        **receipt,
+                        "protocol": "http3_quic",
+                        "degraded_fallback_used": False,
+                    }
+                ],
+                "limit": 100,
+            }
+            other = await client.get(TRANSFER_LIST_PATH, headers={"X-API-Key": viewer})
+            assert other.status == 200
+            assert (await other.json())["items"] == []
     finally:
         auth.close()
