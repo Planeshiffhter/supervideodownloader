@@ -1,6 +1,8 @@
 """Comprehensive pytest suite for Batch 10 R13-F09 (R22 Authzed ReBAC & Tenant Isolation)."""
 
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 from pathlib import Path
 
@@ -369,3 +371,46 @@ def test_rate_limiter_and_circuit_breaker(tmp_path: Path) -> None:
     _, breaker_service = _make_service(tmp_path / "cb", circuit_breaker=breaker)
     with pytest.raises(CircuitOpenError):
         breaker_service.list_policies(tenant_id="tenant-alpha")
+
+
+def test_permission_and_revision_share_a_read_snapshot(tmp_path, monkeypatch):
+    db, service = _make_service(tmp_path)
+    tenant = "tenant-snapshot"
+    _, policy = service.create_policy(
+        tenant_id=tenant, actor_id="user:owner", namespace="downloads"
+    )
+    args = {
+        "tenant_id": tenant,
+        "policy_id": policy["id"],
+        "object_ref": "video:fixture",
+        "relation": "viewer",
+        "subject_ref": "user:viewer",
+    }
+    read_ready, writer_done = Event(), Event()
+    original_connect = db.connect
+
+    def trace(sql):
+        if sql.strip().startswith("SELECT tuple_id FROM svd_b10_f09_rebac_tuples"):
+            read_ready.set()
+            writer_done.wait(timeout=5)
+
+    def connect():
+        connection = original_connect()
+        connection.set_trace_callback(trace)
+        return connection
+
+    monkeypatch.setattr(db, "connect", connect)
+    with ThreadPoolExecutor(max_workers=1) as task:
+        pending = task.submit(service.check_permission, **args)
+        assert read_ready.wait(timeout=5)
+        try:
+            service.write_tuple(**args, actor_id="user:owner", expected_version=1)
+        finally:
+            writer_done.set()
+        decision = pending.result(timeout=5)
+    assert (decision["allowed"], decision["zed_token"]) == (False, 1)
+    updated = service.check_permission(**args, min_zed_token=2)
+    assert (updated["allowed"], updated["zed_token"]) == (True, 2)
+    for token in (True, 1.5, "2"):
+        with pytest.raises(DomainValidationError, match="non-negative integer"):
+            service.check_permission(**args, min_zed_token=token)

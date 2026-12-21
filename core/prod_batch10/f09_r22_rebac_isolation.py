@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+from contextlib import closing
 from typing import Any
 
 from core.prod_batch10.repositories import (
@@ -439,13 +440,15 @@ class R22RebacIsolationService:
         clean_object_ref = _validate_ref(object_ref, "object_ref")
         clean_relation = _require_non_empty(relation, "relation")
         clean_subject_ref = _validate_ref(subject_ref, "subject_ref")
-        if min_zed_token < 0:
-            raise DomainValidationError("min_zed_token must be non-negative.")
+        if type(min_zed_token) is not int or min_zed_token < 0:
+            raise DomainValidationError("min_zed_token must be a non-negative integer.")
 
         self.db.circuit_breaker.check(clean_tenant)
         self.db.rate_limiter.consume(clean_tenant)
 
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            # The returned revision must describe the same snapshot as the decision.
+            conn.execute("BEGIN")
             policy_row = conn.execute(
                 """
                 SELECT zed_token, fail_closed
