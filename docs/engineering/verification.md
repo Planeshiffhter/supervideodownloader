@@ -145,7 +145,7 @@ For a job stranded in any other pre-verified state, reconcile its pending
 file and database state manually; the worker does not infer verified state
 or reclaim a possibly active worker.
 Do not expose this command as a remote job-execution endpoint. External
-staging, successful HTTP/3, range parallelism, and power-loss recovery still
+staging, live queue-to-origin HTTP/3, range parallelism, and power-loss recovery still
 require verification.
 
 ### Cancel a queued F01 transfer
@@ -157,3 +157,20 @@ already claimed the job, the request returns HTTP 409. After a lost
 response, reconnect to the status URL or its `/events` stream to read the
 durable result. A cancelled transfer is terminal; this operation does not
 interrupt an active network transfer.
+
+### Verify F01 HTTP/3 locally
+
+From a checkout containing F01, use curl 8.4 or newer with both `HTTP2`
+and `HTTP3` features, OpenSSL, and a runner that supports loopback UDP:
+
+```sh
+uv run --no-project --python 3.13 --with aioquic==1.2.0 \
+  python -m scripts.ci.smoke_f01_http3
+```
+
+The smoke test starts an isolated QUIC listener and fetches known fixture
+bytes through the production adapter. It requires an actual HTTP/3
+response and verifies that an untrusted certificate or incorrect digest
+cannot publish a file. No application dependencies or external URLs are
+needed during the test. This does not exercise the job queue against a
+public origin, multi-range concurrency, throughput, or production staging.
