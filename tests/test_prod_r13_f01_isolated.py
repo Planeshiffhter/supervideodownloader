@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -91,3 +92,45 @@ def test_create_balances_contiguous_ranges(tmp_path, total_bytes, streams, expec
         assert segment["byte_end"] == offset + size - 1
         offset += size
     assert offset == total_bytes
+
+
+def test_failed_transfer_outbox_write_rolls_back_and_retry_is_idempotent(tmp_path):
+    db = Batch9SqliteDatabase(
+        tmp_path / "retry.db", signing_secret="s" * 32, encryption_key="e" * 32
+    )
+    service = MultiStreamQuicAcceleratorService(db)
+    args = dict(
+        tenant_id="owner",
+        actor_id="operator",
+        target_url="https://example.com/archive",
+        total_bytes=24,
+        idempotency_key="one-transfer",
+    )
+    with db.connect() as conn:
+        conn.execute("""
+            CREATE TRIGGER fail_test_event BEFORE INSERT ON svd_b9_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT, 'test outbox failure'); END
+        """)
+    with pytest.raises(sqlite3.IntegrityError, match="test outbox failure"):
+        service.create_transfer(**args)
+
+    assert service.list_transfers(tenant_id="owner") == []
+    with db.connect() as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM svd_b9_usage_ledger").fetchone()[0] == 0
+        )
+        conn.execute("DROP TRIGGER fail_test_event")
+
+    status, first = service.create_transfer(**args)
+    replay_status, replay = service.create_transfer(**args)
+    assert status == replay_status == 201
+    assert first == replay
+    assert len(service.list_transfers(tenant_id="owner")) == 1
+    with db.connect() as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM svd_b9_usage_ledger").fetchone()[0] == 1
+        )
+        assert (
+            conn.execute("SELECT count(*) FROM svd_b9_cloudevents_outbox").fetchone()[0]
+            == 1
+        )

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import secrets
+import sqlite3
+from contextlib import closing, nullcontext
 from typing import Any
 
 from core.prod_batch9.repositories import (
@@ -84,15 +86,6 @@ class MultiStreamQuicAcceleratorService:
             "dag_nodes": nodes,
             "dag_edges": edges,
         }
-        cached = self.db.check_idempotency(
-            tenant_id=tenant_id,
-            scope="f01:create_transfer",
-            idempotency_key=idempotency_key,
-            request_payload=req_payload,
-        )
-        if cached is not None:
-            return cached
-
         now = utc_now_iso()
         transfer_id = f"f01_tx_{secrets.token_hex(8)}"
         payload_obj = {
@@ -125,7 +118,18 @@ class MultiStreamQuicAcceleratorService:
             )
             offset = end + 1
 
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cached = self.db.check_idempotency(
+                tenant_id=tenant_id,
+                scope="f01:create_transfer",
+                idempotency_key=idempotency_key,
+                request_payload=req_payload,
+                connection=conn,
+            )
+            if cached is not None:
+                return cached
+
             conn.execute(
                 """
                 INSERT INTO supervideodownloader_core_f01_state_f01
@@ -169,40 +173,45 @@ class MultiStreamQuicAcceleratorService:
                     ),
                 )
 
-        self.db.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_id=FEATURE_ID,
-            resource_id=transfer_id,
-            operation="create_transfer",
-            units=float(len(segments)),
-            unit_kind="segments",
-            metadata={"protocol": "http3_quic", "total_bytes": total_bytes},
-        )
-        event = self.db.emit_cloudevent(
-            event_type=EVENT_TYPE,
-            source=EVENT_SOURCE,
-            subject=transfer_id,
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            data={
-                "id": transfer_id,
-                "protocol": "http3_quic",
-                "status": "queued",
-                "segment_count": len(segments),
-                "audit_checksum": audit_checksum,
-            },
-        )
-        result = self.get_transfer(tenant_id=tenant_id, transfer_id=transfer_id)
-        result["cloudevent_id"] = event["id"]
-        self.db.save_idempotency(
-            tenant_id=tenant_id,
-            scope="f01:create_transfer",
-            idempotency_key=idempotency_key,
-            request_payload=req_payload,
-            status_code=201,
-            response_payload=result,
-        )
+            self.db.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_id=FEATURE_ID,
+                resource_id=transfer_id,
+                operation="create_transfer",
+                units=float(len(segments)),
+                unit_kind="segments",
+                metadata={"protocol": "http3_quic", "total_bytes": total_bytes},
+            )
+            event = self.db.emit_cloudevent(
+                connection=conn,
+                event_type=EVENT_TYPE,
+                source=EVENT_SOURCE,
+                subject=transfer_id,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                data={
+                    "id": transfer_id,
+                    "protocol": "http3_quic",
+                    "status": "queued",
+                    "segment_count": len(segments),
+                    "audit_checksum": audit_checksum,
+                },
+            )
+            result = self._read_transfer(
+                tenant_id=tenant_id, transfer_id=transfer_id, connection=conn
+            )
+            result["cloudevent_id"] = event["id"]
+            self.db.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f01:create_transfer",
+                idempotency_key=idempotency_key,
+                request_payload=req_payload,
+                status_code=201,
+                response_payload=result,
+            )
         self.db.circuit_breaker.record_success(tenant_id)
         return 201, result
 
@@ -223,7 +232,20 @@ class MultiStreamQuicAcceleratorService:
     def get_transfer(self, *, tenant_id: str, transfer_id: str) -> dict[str, Any]:
         self.db.rate_limiter.consume(tenant_id, cost=0.5)
         self.db.circuit_breaker.check(tenant_id)
-        with self.db.connect() as conn:
+        return self._read_transfer(tenant_id=tenant_id, transfer_id=transfer_id)
+
+    def _read_transfer(
+        self,
+        *,
+        tenant_id: str,
+        transfer_id: str,
+        connection: sqlite3.Connection | None = None,
+    ) -> dict[str, Any]:
+        with (
+            closing(self.db.connect())
+            if connection is None
+            else nullcontext(connection)
+        ) as conn:
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_core_f01_state_f01
