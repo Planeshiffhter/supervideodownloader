@@ -181,3 +181,17 @@ the first attempt timed out and the fallback could not connect. It is
 not evidence of certificate or digest rejection. A certificate error
 does not trigger an HTTP/2 retry. Run this check on a runner that permits
 loopback QUIC traffic; do not treat intermittent results as a release gate.
+
+### File flush failures during publication
+
+The POSIX worker flushes the staged bytes and their directory entry
+before recording `verified`. It also flushes the published directory
+entry before recording `completed`. If the job remains `verified` after
+a flush error, check the filesystem and use `--resume-publication`;
+recovery verifies the same bytes before retrying the final flush. A job
+still in a pre-verified state requires manual reconciliation.
+
+The Windows worker flushes file contents but does not flush directory
+entries. These fault-injection tests are not a power-loss drill. Verify
+the deployment filesystem and database behavior before making durability
+guarantees.
