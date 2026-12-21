@@ -3,12 +3,15 @@
 import asyncio
 import json
 from typing import Any
-from urllib.parse import urlsplit
 
 from aiohttp import web
 
 from app.services.prod_auth_guard import AuthGuardError, ProdAuthGuard, no_store_json
-from core.prod_batch9.f01_https_transport import MAX_TRANSFER_BYTES
+from core.prod_batch9.f01_https_transport import (
+    MAX_TRANSFER_BYTES,
+    TransportError,
+    normalize_asset_url,
+)
 from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorService
 from core.prod_batch9.repositories import (
     CircuitOpenError,
@@ -194,11 +197,8 @@ def mount_transfer_routes(
                     status=422,
                 )
             try:
-                parsed = urlsplit(url)
-                parsed.port
-            except ValueError:
-                return no_store_json({"code": "INVALID_URL"}, status=400)
-            if parsed.username is not None or parsed.password is not None:
+                normalize_asset_url(url)
+            except TransportError:
                 return no_store_json({"code": "INVALID_URL"}, status=400)
             status, transfer = await asyncio.to_thread(
                 service.create_transfer,

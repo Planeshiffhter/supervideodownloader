@@ -19,6 +19,7 @@ from core.prod_batch9.f01_https_transport import (
     MAX_TRANSFER_BYTES,
     TransportError,
     fetch_verified_asset,
+    normalize_asset_url,
 )
 from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorService
 from core.prod_batch9.repositories import (
@@ -151,6 +152,7 @@ def run_one(
             raise DomainValidationError(
                 f"Transfer size must be between 1 and {MAX_TRANSFER_BYTES} bytes."
             )
+        normalize_asset_url(approved_url, approved_origin=approved_origin)
         # The optimistic version and SQLite write lock allow only one claim.
         advance("negotiating_h3")
         try:

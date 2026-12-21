@@ -398,3 +398,18 @@ def test_worker_does_not_claim_an_older_oversized_job(work, monkeypatch):
         f01_worker.run_one(service, **(args | {"transfer_id": job["id"]}))
     pending = service.get_transfer(tenant_id="owner", transfer_id=job["id"])
     assert (pending["status"], pending["version"]) == ("queued", 1)
+
+
+def test_wrong_operator_origin_does_not_claim_queued_job(work, monkeypatch):
+    service, args = work
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("worker reached the network with a mismatched approval")
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", unexpected)
+    with pytest.raises(TransportError, match="approved HTTPS origin"):
+        f01_worker.run_one(
+            service, **(args | {"approved_origin": "https://other.example"})
+        )
+    pending = service.get_transfer(tenant_id="owner", transfer_id=args["transfer_id"])
+    assert (pending["status"], pending["version"]) == ("queued", 1)

@@ -30,6 +30,35 @@ def _origin(url: SplitResult) -> tuple[str, int]:
     return url.hostname, url.port or 443
 
 
+def normalize_asset_url(url: str, *, approved_origin: str | None = None) -> str:
+    """Validate the worker URL contract without resolving or contacting an origin."""
+    try:
+        target = urlsplit(url)
+        host, port = _origin(target)
+        approved = urlsplit(approved_origin) if approved_origin is not None else None
+        if approved is not None and (
+            _origin(approved) != (host, port)
+            or approved.path not in ("", "/")
+            or approved.query
+            or approved.fragment
+        ):
+            raise TransportError("Target is outside the approved HTTPS origin.")
+    except ValueError as error:
+        raise TransportError("Invalid HTTPS origin or target.") from error
+    if (
+        target.query
+        or target.fragment
+        or "\\" in url
+        or any(ord(char) <= 32 or ord(char) == 127 for char in url)
+    ):
+        raise TransportError(
+            "The asset URL must not contain a query, fragment, or unsafe characters."
+        )
+    return f"https://{host}:{port}" + quote(
+        target.path or "/", safe="/%:@!$&'()*+,;=-._~"
+    )
+
+
 def fetch_verified_asset(
     url: str,
     destination: Path,
@@ -44,32 +73,13 @@ def fetch_verified_asset(
     The caller must configure an origin they control. This adapter is not exposed
     to queue clients, and credentials, URL queries and redirects are disallowed.
     """
-    try:
-        target, approved = urlsplit(url), urlsplit(approved_origin)
-        host, port = _origin(approved)
-        matches = _origin(target) == (host, port)
-    except ValueError as error:
-        raise TransportError("Invalid HTTPS origin or target.") from error
-    if (
-        not matches
-        or approved.path not in ("", "/")
-        or approved.query
-        or approved.fragment
-        or target.query
-        or target.fragment
-        or "\\" in url
-        or any(ord(char) <= 32 or ord(char) == 127 for char in url)
-    ):
-        raise TransportError("Target is outside the approved HTTPS origin.")
+    normalized_url = normalize_asset_url(url, approved_origin=approved_origin)
     if (
         type(expected_bytes) is not int
         or not 1 <= expected_bytes <= MAX_TRANSFER_BYTES
         or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256)
     ):
         raise TransportError("A bounded byte count and a SHA-256 digest are required.")
-    normalized_url = f"https://{host}:{port}" + quote(
-        target.path or "/", safe="/%:@!$&'()*+,;=-._~"
-    )
     if os.path.lexists(destination):
         raise FileExistsError(destination)
 

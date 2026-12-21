@@ -112,6 +112,13 @@ async def test_queue_through_mounted_route_and_read_location(tmp_path):
                 await submit(body | {"target_url": "https://["}, headers)
             ).status == 400
 
+            for suffix in ("?download=1", "#part"):
+                rejected = await submit(
+                    body | {"target_url": body["target_url"] + suffix}, headers
+                )
+                assert rejected.status == 400
+                assert await rejected.json() == {"code": "INVALID_URL"}
+
             oversized = await submit(
                 body | {"total_bytes": MAX_TRANSFER_BYTES + 1}, headers
             )
