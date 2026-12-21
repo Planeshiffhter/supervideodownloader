@@ -12,6 +12,8 @@ from app.services.prod_auth_guard import (
 )
 from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorService
 from core.prod_batch9.f01_transfer_routes import (
+    TRANSFER_COLLECTION_PATH,
+    mount_transfer_routes,
     TRANSFER_STATUS_PATH,
     mount_transfer_status,
 )
@@ -59,5 +61,59 @@ async def test_get_status_through_mounted_route(tmp_path: Path) -> None:
                 "protocol": "http3_quic",
                 "degraded_fallback_used": False,
             }
+    finally:
+        auth.close()
+
+
+async def test_queue_through_mounted_route_and_read_location(tmp_path):
+    secrets = ValidatedSecrets(signing_secret="s" * 32, encryption_key="e" * 32)
+    database = tmp_path / "queue.db"
+    auth = SqliteAuthRepository(database)
+    try:
+        operator = auth.issue_api_key(
+            tenant_id="owner", actor_id="a", roles=["operator"]
+        )[1]
+        viewer = auth.issue_api_key(tenant_id="owner", actor_id="b", roles=["viewer"])[
+            1
+        ]
+        service = MultiStreamQuicAcceleratorService(
+            Batch9SqliteDatabase(
+                database, signing_secret="s" * 32, encryption_key="e" * 32
+            )
+        )
+        app = web.Application()
+        mount_transfer_routes(app, ProdAuthGuard(auth, secrets), service)
+        body = {"target_url": "https://example.com/archive", "total_bytes": 32}
+        headers = {
+            "Authorization": f"Bearer {operator}",
+            "Idempotency-Key": "request-1",
+        }
+        async with TestClient(TestServer(app)) as client:
+
+            async def submit(payload, credentials):
+                return await client.post(
+                    TRANSFER_COLLECTION_PATH, json=payload, headers=credentials
+                )
+
+            assert (await submit(body, {})).status == 401
+            assert (
+                await submit(body, headers | {"Authorization": f"Bearer {viewer}"})
+            ).status == 403
+            assert (await submit(body | {"tenant_id": "other"}, headers)).status == 400
+            assert (await submit(body | {"total_bytes": True}, headers)).status == 400
+            assert (
+                await submit(body | {"target_url": "https://["}, headers)
+            ).status == 400
+
+            first = await submit(body, headers)
+            replay = await submit(body, headers)
+            assert first.status == replay.status == 201
+            assert first.headers["Location"] == replay.headers["Location"]
+            assert await first.json() == await replay.json()
+            assert (await submit(body | {"total_bytes": 64}, headers)).status == 409
+            read = await client.get(first.headers["Location"], headers=headers)
+            assert read.status == 200
+            assert (await read.json())["status"] == "queued"
+            assert len(service.list_transfers(tenant_id="owner")) == 1
     finally:
         auth.close()
