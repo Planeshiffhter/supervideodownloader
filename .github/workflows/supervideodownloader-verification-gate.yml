@@ -66,12 +66,6 @@ jobs:
       SVD_SIGNING_SECRET: ci-verification-gate-signing-secret-32-bytes-min
       SVD_ENCRYPTION_KEY: ci-verification-gate-encrypt-key-32-bytes-min
     steps:
-      - name: Fail if Policy Job Did Not Succeed
-        if: needs.policy.result != 'success'
-        run: |
-          echo "SuperVideoDownloader Policy job result was '${{ needs.policy.result }}'."
-          exit 1
-
       - name: Harden Runner
         uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
         with:
@@ -132,3 +126,13 @@ jobs:
 
       - name: Validate JSON Test Report via Evidence Gate
         run: node scripts/ci/verify-pr-evidence.mjs --test-report /tmp/pytest-report.json
+
+      # Keep collecting runtime evidence on incomplete PRs, but never pass this
+      # required check unless the policy job also passed.
+      - name: Enforce Policy Result
+        if: always() && needs.policy.result != 'success'
+        env:
+          POLICY_RESULT: ${{ needs.policy.result }}
+        run: |
+          printf "SuperVideoDownloader Policy job result was '%s'.\n" "$POLICY_RESULT"
+          exit 1
