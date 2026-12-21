@@ -134,6 +134,9 @@ uv run --no-sync python -m core.prod_batch9.f01_worker \
 
 The host needs curl 8.4+ with HTTP/2 support and trusted certificates for the
 approved origin. The job URL must match the operator-approved URL exactly.
+The one-job operator worker accepts up to 256 MiB per transfer. Larger
+requests are rejected before queueing, and any older oversized jobs
+are rejected by the local worker before they are claimed.
 The worker runs one job, not a daemon; it does not run automatically on API
 submission. The resulting local artifact is not served by the queue API.
 Compare its receipt and status. The worker stages the file beside the

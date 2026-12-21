@@ -281,6 +281,10 @@ _CONSOLE_HTML = """<!DOCTYPE html>
           setStatus("degraded", "HTTP " + res.status + " — " + (body.error && body.error.message || "Service degraded/rate-limited"));
           return null;
         }
+        if (res.status === 422 && body.code === "TRANSFER_TOO_LARGE" && Number.isSafeInteger(body.max_bytes)) {
+          setStatus("error", "This worker accepts files up to " + (body.max_bytes / 1048576) + " MiB.");
+          return null;
+        }
         if (!res.ok) {
           setStatus("error", "HTTP " + res.status + " — " + (body.error && body.error.message || "Request failed"));
           return null;
