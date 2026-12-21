@@ -261,6 +261,8 @@ class MultiStreamQuicAcceleratorService:
         self.db.circuit_breaker.check(tenant_id)
         now = utc_now_iso()
         with self.db.connect() as conn:
+            # Hold the write lock while reading and applying the expected version.
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_core_f01_state_f01

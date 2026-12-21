@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorService
-from core.prod_batch9.repositories import Batch9SqliteDatabase
+import pytest
+
+from core.prod_batch9.repositories import (
+    Batch9SqliteDatabase,
+    OptimisticLockError,
+    ResourceNotFoundError,
+)
 
 
 def test_r13_f01_isolated_service_bootstrap(tmp_path: Path) -> None:
@@ -14,3 +22,45 @@ def test_r13_f01_isolated_service_bootstrap(tmp_path: Path) -> None:
     )
     svc = MultiStreamQuicAcceleratorService(db)
     assert svc is not None
+
+
+def test_concurrent_transitions_allow_only_one_writer(tmp_path: Path) -> None:
+    db = Batch9SqliteDatabase(
+        tmp_path / "concurrent.db", signing_secret="s" * 32, encryption_key="e" * 32
+    )
+    service = MultiStreamQuicAcceleratorService(db)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for index in range(8):
+            tenant = f"tenant-{index}"
+            _, job = service.create_transfer(
+                tenant_id=tenant,
+                actor_id="operator",
+                target_url="https://example.com/archive",
+                total_bytes=1024,
+                stream_count=2,
+            )
+            start = Barrier(2, timeout=10)
+
+            def transition(status: str, tenant=tenant, job=job, start=start) -> str:
+                start.wait()
+                try:
+                    result = service.transition_transfer(
+                        tenant_id=tenant,
+                        actor_id="operator",
+                        transfer_id=job["id"],
+                        expected_version=job["version"],
+                        target_status=status,
+                    )
+                except OptimisticLockError:
+                    return "conflict"
+                return result["status"]
+
+            first = pool.submit(transition, "negotiating_h3")
+            second = pool.submit(transition, "fallback_h2")
+            outcomes = [first.result(timeout=10), second.result(timeout=10)]
+            assert outcomes.count("conflict") == 1
+            result = service.get_transfer(tenant_id=tenant, transfer_id=job["id"])
+            assert result["version"] == 2
+            assert result["status"] in outcomes
+            with pytest.raises(ResourceNotFoundError):
+                service.get_transfer(tenant_id="other-tenant", transfer_id=job["id"])
