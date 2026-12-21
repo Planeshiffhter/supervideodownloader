@@ -44,6 +44,23 @@ def _same_artifact(staged: Path, artifact: Path) -> bool:
     )
 
 
+def _sync_file(path: Path) -> None:
+    with path.open("r+b") as stream:
+        os.fsync(stream.fileno())
+
+
+def _sync_directory(path: Path) -> None:
+    # Directory fsync is available on POSIX. A Windows worker still
+    # flushes the file but does not provide this directory durability.
+    if os.name != "posix":
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def run_one(
     service: MultiStreamQuicAcceleratorService,
     *,
@@ -59,7 +76,9 @@ def run_one(
 ) -> dict[str, Any]:
     """Claim one queued job, verify the response, and persist its result."""
     if resume_publication and retry_degraded:
-        raise DomainValidationError("Publication recovery and retry are separate operations.")
+        raise DomainValidationError(
+            "Publication recovery and retry are separate operations."
+        )
     if not re.fullmatch(r"f01_tx_[0-9a-f]{16}", transfer_id) or not re.fullmatch(
         r"[0-9a-fA-F]{64}", expected_sha256
     ):
@@ -119,16 +138,21 @@ def run_one(
         except (TransportError, OSError):
             advance("degraded")
             raise
+        _sync_file(staged)
+        _sync_directory(output_dir)
         advance("fallback_h2" if protocol == "HTTP/2" else "streaming")
         advance("verified", digest)
 
     if transfer["status"] == "verified":
         _check_artifact(staged, expected_bytes=expected_bytes, expected_sha256=digest)
+        if resume_publication:
+            _sync_file(staged)
         try:
             os.link(staged, artifact, follow_symlinks=False)
         except FileExistsError:
             if not _same_artifact(staged, artifact):
                 raise FileExistsError("Refusing to replace an unrelated artifact file.")
+        _sync_directory(output_dir)
         advance("completed", digest)
     else:
         _check_artifact(artifact, expected_bytes=expected_bytes, expected_sha256=digest)

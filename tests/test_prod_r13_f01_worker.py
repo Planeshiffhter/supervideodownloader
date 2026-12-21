@@ -264,3 +264,72 @@ def test_cancelled_job_never_reaches_the_transport(work, monkeypatch):
     job = service.get_transfer(tenant_id="owner", transfer_id=arguments["transfer_id"])
     assert (job["status"], job["version"]) == ("cancelled", 2)
     assert not list(arguments["output_dir"].glob("*.bin"))
+
+
+def test_staging_flush_failure_never_marks_job_verified(work, monkeypatch):
+    service, arguments = work
+
+    def transfer(url, destination, **options):
+        destination.write_bytes(BYTES)
+        return "HTTP/2"
+
+    def fail_file_flush(path):
+        assert path.read_bytes() == BYTES
+        raise OSError("staging flush failed")
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", transfer)
+    monkeypatch.setattr(f01_worker, "_sync_file", fail_file_flush)
+    with pytest.raises(OSError, match="staging flush failed"):
+        f01_worker.run_one(service, **arguments)
+    job = service.get_transfer(tenant_id="owner", transfer_id=arguments["transfer_id"])
+    assert job["status"] == "negotiating_h3"
+    assert "artifact_sha256" not in job["payload"]
+    assert not list(arguments["output_dir"].glob("*.bin"))
+    with pytest.raises(DomainValidationError, match="no matching verified"):
+        f01_worker.run_one(service, **arguments, resume_publication=True)
+
+
+def test_publication_flush_failure_preserves_verification_for_retry(work, monkeypatch):
+    service, arguments = work
+    sync = f01_worker._sync_directory
+    downloads = 0
+    writes = []
+    directory = arguments["output_dir"]
+    transfer_id = arguments["transfer_id"]
+    published = directory / (transfer_id + ".bin")
+    staged = directory / ("." + transfer_id + ".pending")
+
+    def transfer(url, destination, **options):
+        nonlocal downloads
+        downloads += 1
+        destination.write_bytes(BYTES)
+        return "HTTP/2"
+
+    def fail_second_directory_flush(path):
+        job = service.get_transfer(tenant_id="owner", transfer_id=transfer_id)
+        writes.append(job["status"])
+        assert path == directory
+        if job["status"] == "verified":
+            assert staged.samefile(published)
+            raise OSError("publication flush failed")
+        assert staged.read_bytes() == BYTES
+        assert not published.exists()
+        sync(path)
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", transfer)
+    monkeypatch.setattr(f01_worker, "_sync_directory", fail_second_directory_flush)
+    with pytest.raises(OSError, match="publication flush failed"):
+        f01_worker.run_one(service, **arguments)
+    assert writes == ["negotiating_h3", "verified"]
+    assert staged.samefile(published)
+    pending_receipt = service.get_transfer(tenant_id="owner", transfer_id=transfer_id)
+    assert pending_receipt["status"] == "verified"
+
+    monkeypatch.setattr(f01_worker, "_sync_directory", sync)
+    receipt = f01_worker.run_one(service, **arguments, resume_publication=True)
+    assert (
+        receipt["status"] == "completed"
+        and receipt["sha256"] == arguments["expected_sha256"]
+    )
+    assert published.read_bytes() == BYTES and not staged.exists()
+    assert downloads == 1
