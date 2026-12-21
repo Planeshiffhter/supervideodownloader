@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 from contextlib import closing, nullcontext
@@ -296,12 +297,21 @@ class MultiStreamQuicAcceleratorService:
         expected_version: int,
         target_status: str,
         simulate_udp_block: bool = False,
+        artifact_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Checksummed state transition with [SES-2] deterministic HTTP/2 fallback when UDP/QUIC degrades."""
         self.db.rate_limiter.consume(tenant_id)
         self.db.circuit_breaker.check(tenant_id)
+        if artifact_sha256 is not None and (
+            target_status != "completed"
+            or simulate_udp_block
+            or not re.fullmatch(r"[0-9a-f]{64}", artifact_sha256)
+        ):
+            raise DomainValidationError(
+                "The artifact digest is only valid for completion."
+            )
         now = utc_now_iso()
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
             # Hold the write lock while reading and applying the expected version.
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
@@ -339,11 +349,14 @@ class MultiStreamQuicAcceleratorService:
             new_checksum = sha256_hex(
                 f"{transfer_id}|{tenant_id}|{row['audit_checksum']}|{effective_status}|{protocol}|{current_ver + 1}".encode()
             )
+            payload = json.loads(row["payload_json"])
+            if artifact_sha256 is not None:
+                payload["artifact_sha256"] = artifact_sha256
             conn.execute(
                 """
                 UPDATE supervideodownloader_core_f01_state_f01
                 SET status = ?, protocol = ?, degraded_fallback_used = ?,
-                    audit_checksum = ?, version = version + 1, updated_at = ?
+                    audit_checksum = ?, payload_json = ?, version = version + 1, updated_at = ?
                 WHERE id = ? AND tenant_id = ? AND version = ?
                 """,
                 (
@@ -351,6 +364,7 @@ class MultiStreamQuicAcceleratorService:
                     protocol,
                     degraded_flag,
                     new_checksum,
+                    canonical_json(payload),
                     now,
                     transfer_id,
                     tenant_id,
@@ -367,29 +381,33 @@ class MultiStreamQuicAcceleratorService:
                     (now, transfer_id, tenant_id),
                 )
 
-        self.db.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_id=FEATURE_ID,
-            resource_id=transfer_id,
-            operation="transition_transfer",
-            metadata={"status": effective_status, "protocol": protocol},
-        )
-        self.db.emit_cloudevent(
-            event_type=EVENT_TYPE,
-            source=EVENT_SOURCE,
-            subject=transfer_id,
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            data={
-                "id": transfer_id,
-                "status": effective_status,
-                "protocol": protocol,
-                "degraded_fallback_used": bool(degraded_flag),
-                "audit_checksum": new_checksum,
-            },
-        )
-        return self.get_transfer(tenant_id=tenant_id, transfer_id=transfer_id)
+            self.db.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_id=FEATURE_ID,
+                resource_id=transfer_id,
+                operation="transition_transfer",
+                metadata={"status": effective_status, "protocol": protocol},
+            )
+            self.db.emit_cloudevent(
+                connection=conn,
+                event_type=EVENT_TYPE,
+                source=EVENT_SOURCE,
+                subject=transfer_id,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                data={
+                    "id": transfer_id,
+                    "status": effective_status,
+                    "protocol": protocol,
+                    "degraded_fallback_used": bool(degraded_flag),
+                    "audit_checksum": new_checksum,
+                },
+            )
+            return self._read_transfer(
+                tenant_id=tenant_id, transfer_id=transfer_id, connection=conn
+            )
 
     def delete_transfer(
         self, *, tenant_id: str, actor_id: str, transfer_id: str

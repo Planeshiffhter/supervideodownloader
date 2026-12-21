@@ -1,0 +1,120 @@
+"""Verify durable queue claims and completion using a controlled transport fixture."""
+
+import hashlib
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from core.prod_batch9 import f01_worker
+from core.prod_batch9.f01_https_transport import TransportError
+from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorService
+from core.prod_batch9.repositories import (
+    Batch9SqliteDatabase,
+    DomainValidationError,
+    ResourceNotFoundError,
+)
+
+BYTES = b"approved fixture"
+URL = "https://example.com/approved"
+
+
+@pytest.fixture
+def work(tmp_path):
+    database = Batch9SqliteDatabase(
+        tmp_path / "work.db", signing_secret="s" * 32, encryption_key="e" * 32
+    )
+    service = MultiStreamQuicAcceleratorService(database)
+    _, job = service.create_transfer(
+        tenant_id="owner",
+        actor_id="operator",
+        target_url=URL,
+        total_bytes=len(BYTES),
+    )
+    return service, dict(
+        tenant_id="owner",
+        transfer_id=job["id"],
+        approved_url=URL,
+        approved_origin="https://example.com",
+        expected_sha256=hashlib.sha256(BYTES).hexdigest(),
+        output_dir=tmp_path,
+    )
+
+
+def test_worker_claims_once_and_keeps_verified_receipt(work, monkeypatch):
+    service, arguments = work
+    calls = []
+
+    def transfer(url, destination, **options):
+        calls.append(url)
+        assert url == URL
+        assert options["expected_bytes"] == len(BYTES)
+        assert options["expected_sha256"] == arguments["expected_sha256"]
+        destination.write_bytes(BYTES)
+        return "HTTP/2"
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", transfer)
+    with pytest.raises(ResourceNotFoundError):
+        f01_worker.run_one(service, **(arguments | {"tenant_id": "different"}))
+    with pytest.raises(DomainValidationError, match="approved URL"):
+        f01_worker.run_one(service, **(arguments | {"approved_url": URL + "-other"}))
+
+    result = f01_worker.run_one(service, **arguments)
+    assert result["status"] == "completed"
+    assert result["protocol"] == "HTTP/2"
+    artifact = arguments["output_dir"] / result["artifact"]
+    assert artifact.read_bytes() == BYTES
+
+    # Reopen the DB manager to verify the stored version and digest, not a cache.
+    reopened = MultiStreamQuicAcceleratorService(
+        Batch9SqliteDatabase(
+            service.db.db_path, signing_secret="s" * 32, encryption_key="e" * 32
+        )
+    )
+    job = reopened.get_transfer(tenant_id="owner", transfer_id=arguments["transfer_id"])
+    assert job["status"] == "completed"
+    assert job["protocol"] == "http2_tls_fallback"
+    assert job["payload"]["artifact_sha256"] == result["sha256"]
+    with pytest.raises(FileExistsError):
+        f01_worker.run_one(reopened, **arguments)
+    assert calls == [URL]
+
+
+def test_worker_does_not_complete_failed_transport(work, monkeypatch):
+    service, arguments = work
+
+    def fail(*args, **kwargs):
+        raise TransportError("test transport failure")
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", fail)
+    with pytest.raises(TransportError):
+        f01_worker.run_one(service, **arguments)
+    job = service.get_transfer(tenant_id="owner", transfer_id=arguments["transfer_id"])
+    assert job["status"] == "degraded"
+    assert "artifact_sha256" not in job["payload"]
+    assert not list(arguments["output_dir"].glob("*.bin"))
+
+
+def test_failed_outbox_write_rolls_back_job_claim(work, monkeypatch):
+    service, arguments = work
+    with closing(service.db.connect()) as db:
+        before = db.execute("SELECT count(*) FROM svd_b9_usage_ledger").fetchone()[0]
+        db.execute("""
+            CREATE TRIGGER fail_test_transition BEFORE INSERT ON svd_b9_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT, 'test transition outbox failure'); END
+        """)
+        db.commit()
+
+    def fail_if_called(*args, **kwargs):
+        pytest.fail("worker fetched bytes without committing its claim")
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", fail_if_called)
+    with pytest.raises(sqlite3.IntegrityError, match="transition outbox failure"):
+        f01_worker.run_one(service, **arguments)
+    job = service.get_transfer(tenant_id="owner", transfer_id=arguments["transfer_id"])
+    assert (job["status"], job["version"]) == ("queued", 1)
+    with closing(service.db.connect()) as db:
+        assert (
+            db.execute("SELECT count(*) FROM svd_b9_usage_ledger").fetchone()[0]
+            == before
+        )
