@@ -147,3 +147,13 @@ or reclaim a possibly active worker.
 Do not expose this command as a remote job-execution endpoint. External
 staging, successful HTTP/3, range parallelism, and power-loss recovery still
 require verification.
+
+### Cancel a queued F01 transfer
+
+With the F01 console enabled, an operator can POST JSON containing the
+current `expected_version` to the transfer's status URL plus `/cancel`.
+Only a queued job can be cancelled. If the version changed or a worker
+already claimed the job, the request returns HTTP 409. After a lost
+response, reconnect to the status URL or its `/events` stream to read the
+durable result. A cancelled transfer is terminal; this operation does not
+interrupt an active network transfer.

@@ -113,8 +113,18 @@ def main():
             ] == [(transfer_id, "queued")]
             status, payload = request(base, COLLECTION, headers={"X-API-Key": foreign})
             assert status == 200 and json.loads(payload)["items"] == []
+            detail = COLLECTION.removesuffix("/transfers") + "/" + transfer_id
+            status, data = request(
+                base, detail + "/cancel", headers=headers, body={"expected_version": 1}
+            )
+            assert status == 200 and json.loads(data)["status"] == "cancelled"
+        with service(db, env) as base:
+            status, data = request(base, detail + "/events", headers=headers)
+            assert status == 200
+            snapshot = json.loads(data.decode().splitlines()[1].removeprefix("data: "))
+            assert (snapshot["status"], snapshot["version"]) == ("cancelled", 2)
     print(
-        "F01 loopback launcher passed: console, authorization, queue, restart, isolation."
+        "F01 loopback launcher passed: console, authorization, queue, cancellation, restart, isolation."
     )
 
 
