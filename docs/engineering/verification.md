@@ -174,3 +174,10 @@ response and verifies that an untrusted certificate or incorrect digest
 cannot publish a file. No application dependencies or external URLs are
 needed during the test. This does not exercise the job queue against a
 public origin, multi-range concurrency, throughput, or production staging.
+
+If a run fails, retain the failing case and both curl codes before
+retrying. A message such as HTTP/2 status 7 after HTTP/3 status 28 means
+the first attempt timed out and the fallback could not connect. It is
+not evidence of certificate or digest rejection. A certificate error
+does not trigger an HTTP/2 retry. Run this check on a runner that permits
+loopback QUIC traffic; do not treat intermittent results as a release gate.
