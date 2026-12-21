@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import secrets
+from decimal import Decimal
 from typing import Any
 
 from core.prod_batch11.repositories import (
@@ -28,6 +30,18 @@ from core.prod_batch11.repositories import (
 
 F11_EVENT_TYPE = "com.aether.r13.r07_telemetry_error_usage_metering_hook.v1"
 F11_SOURCE = "/supervideodownloader/r13-f11/telemetry-metering"
+
+
+def _finite_number(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise DomainValidationError(f"{name} must be a finite number.")
+    try:
+        number = float(value)
+    except OverflowError as error:
+        raise DomainValidationError(f"{name} must be a finite number.") from error
+    if not math.isfinite(number):
+        raise DomainValidationError(f"{name} must be a finite number.")
+    return number
 
 
 class TelemetryMeteringService:
@@ -96,13 +110,16 @@ class TelemetryMeteringService:
         self._guard(tenant_id)
         if not isinstance(service_name, str) or not service_name.strip():
             raise DomainValidationError("service_name must be a non-empty string")
-        if not (0.0 < float(slo_target_pct) <= 100.0):
+        if not (0.0 < _finite_number(slo_target_pct, "slo_target_pct") <= 100.0):
             raise DomainValidationError("slo_target_pct must be in (0, 100]")
         if not isinstance(latency_budget_ms, int) or latency_budget_ms <= 0:
             raise DomainValidationError("latency_budget_ms must be a positive integer")
-        if not (0.0 <= float(head_sample_rate) <= 1.0):
+        if not (0.0 <= _finite_number(head_sample_rate, "head_sample_rate") <= 1.0):
             raise DomainValidationError("head_sample_rate must be in [0.0, 1.0]")
-        if float(cost_anomaly_threshold_usd) < 0.0:
+        if (
+            _finite_number(cost_anomaly_threshold_usd, "cost_anomaly_threshold_usd")
+            < 0.0
+        ):
             raise DomainValidationError("cost_anomaly_threshold_usd must be >= 0")
 
         req_payload = {
@@ -242,7 +259,7 @@ class TelemetryMeteringService:
             new_slo = (
                 float(row["slo_target_pct"])
                 if slo_target_pct is None
-                else float(slo_target_pct)
+                else _finite_number(slo_target_pct, "slo_target_pct")
             )
             new_lat = (
                 int(row["latency_budget_ms"])
@@ -252,12 +269,14 @@ class TelemetryMeteringService:
             new_rate = (
                 float(row["head_sample_rate"])
                 if head_sample_rate is None
-                else float(head_sample_rate)
+                else _finite_number(head_sample_rate, "head_sample_rate")
             )
             new_cost = (
                 float(row["cost_anomaly_threshold_usd"])
                 if cost_anomaly_threshold_usd is None
-                else float(cost_anomaly_threshold_usd)
+                else _finite_number(
+                    cost_anomaly_threshold_usd, "cost_anomaly_threshold_usd"
+                )
             )
             new_status = row["status"] if status is None else status
             if not (0.0 < new_slo <= 100.0):
@@ -385,10 +404,16 @@ class TelemetryMeteringService:
             raise DomainValidationError("trace_id must be a non-empty string")
         if not isinstance(span_name, str) or not span_name.strip():
             raise DomainValidationError("span_name must be a non-empty string")
-        if float(duration_ms) < 0.0:
+        if _finite_number(duration_ms, "duration_ms") < 0.0:
             raise DomainValidationError("duration_ms must be >= 0")
-        if float(cost_usd) < 0.0:
+        if _finite_number(cost_usd, "cost_usd") < 0.0:
             raise DomainValidationError("cost_usd must be >= 0")
+        if not isinstance(is_error, bool):
+            raise DomainValidationError("is_error must be a boolean")
+        # Convert before persisting the span or its idempotency record.
+        cost_micro_usd = int(Decimal(str(cost_usd)) * 1_000_000)
+        if cost_micro_usd > 2**63 - 1:
+            raise DomainValidationError("cost_usd exceeds the metering range")
 
         window = self.get_slo_window(tenant_id, window_id)
         req_payload = {
@@ -484,7 +509,7 @@ class TelemetryMeteringService:
             feature_code="R13-F11",
             operation="ingest_span",
             units=1.0,
-            cost_micro_usd=int(float(cost_usd) * 1_000_000),
+            cost_micro_usd=cost_micro_usd,
             metadata={
                 "span_id": span_id,
                 "sampled": sampled,
