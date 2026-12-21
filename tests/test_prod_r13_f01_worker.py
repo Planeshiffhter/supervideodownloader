@@ -240,3 +240,27 @@ def test_operator_retry_claims_only_degraded_job(work, monkeypatch):
     assert result["status"] == "completed"
     assert (arguments["output_dir"] / result["artifact"]).read_bytes() == BYTES
     assert calls == [URL, URL]
+
+
+def test_cancelled_job_never_reaches_the_transport(work, monkeypatch):
+    service, arguments = work
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a cancelled job must never call the transport")
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", unexpected)
+    service.transition_transfer(
+        tenant_id="owner",
+        actor_id="operator",
+        transfer_id=arguments["transfer_id"],
+        expected_version=1,
+        target_status="cancelled",
+    )
+    with pytest.raises(DomainValidationError, match="not queued"):
+        f01_worker.run_one(service, **arguments)
+    with pytest.raises(DomainValidationError, match="Only a degraded"):
+        f01_worker.run_one(service, **arguments, retry_degraded=True)
+
+    job = service.get_transfer(tenant_id="owner", transfer_id=arguments["transfer_id"])
+    assert (job["status"], job["version"]) == ("cancelled", 2)
+    assert not list(arguments["output_dir"].glob("*.bin"))
