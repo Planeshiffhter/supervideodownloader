@@ -28,6 +28,23 @@ node scripts/ci/verify-pr-evidence.mjs \
 git diff --check
 ```
 
+## Production SQLite migration command
+
+From a checkout or deployment containing the repository's migration files, run
+the migration before starting any production services. Use the same database
+path configured for those services:
+
+```sh
+uv run --no-sync python -m core.prod_platform migrate --database /path/to/production.sqlite
+```
+
+Use a database backup for an existing deployment and run the command under the
+service account. The command prints a JSON schema report only on success and
+returns nonzero if the database is not writable, the migration catalog is absent,
+or a migration fails. Re-running the current migration catalog after success is
+safe; it does not reset existing data. Start the service only after the command
+exits successfully.
+
 ## 2. Exact 4-Layer 100% Completion Checklist
 
 1. **Layer 1 — Real Persistence & Migrations:** Normalized SQLite/SQL `IF NOT EXISTS` DDL migration in `db/migrations/` + live SQL repository classes using parameterized queries (`sqlite3` WAL mode). Zero volatile in-memory `dict`/`list` runtime adapters in production routes.

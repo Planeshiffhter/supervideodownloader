@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -66,3 +69,53 @@ def test_failed_migration_rolls_back_entire_batch(
     second.write_text("CREATE TABLE second_change(id INTEGER);", encoding="utf-8")
     result = apply_all_migrations(db_path)
     assert result["tables"] == ["existing_data", "first_change", "second_change"]
+
+
+def test_migrate_command_creates_schema_and_retries(tmp_path: Path) -> None:
+    db_path = tmp_path / "data" / "prod.db"
+    command = [
+        sys.executable,
+        "-m",
+        "core.prod_platform",
+        "migrate",
+        "--database",
+        str(db_path),
+    ]
+    for _ in range(2):
+        result = subprocess.run(command, capture_output=True, text=True, check=True)
+        assert not result.stderr
+        report = json.loads(result.stdout)
+        assert report["migration_count"] == 17
+        assert "svd_auth_api_keys" in report["tables"]
+    assert db_path.is_file()
+
+
+def test_migrate_command_reports_failure_without_success_output(tmp_path: Path) -> None:
+    invalid_target = tmp_path / "directory"
+    invalid_target.mkdir()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "core.prod_platform",
+            "migrate",
+            "--database",
+            str(invalid_target),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert not result.stdout
+    assert "Production migration failed:" in result.stderr
+
+
+def test_missing_migrations_do_not_create_empty_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(migrations, "MIGRATIONS_DIR", tmp_path / "missing")
+    db_path = tmp_path / "unused.db"
+    with pytest.raises(FileNotFoundError, match="No production migrations"):
+        apply_all_migrations(db_path)
+    assert not db_path.exists()
