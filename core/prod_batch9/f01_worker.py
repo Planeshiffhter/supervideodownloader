@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,25 @@ def _same_artifact(staged: Path, artifact: Path) -> bool:
         and artifact.is_file()
         and staged.samefile(artifact)
     )
+
+
+def _check_output_directory(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError as error:
+        raise DomainValidationError(
+            "A private, existing output directory is required."
+        ) from error
+    if not stat.S_ISDIR(info.st_mode):
+        raise DomainValidationError(
+            "Output must be a real directory, not a symlink or file."
+        )
+    if os.name == "posix" and (
+        info.st_uid != os.geteuid() or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+    ):
+        raise DomainValidationError(
+            "Output directory must be owned by this worker and deny group and other access."
+        )
 
 
 def _sync_file(path: Path) -> None:
@@ -83,8 +103,7 @@ def run_one(
         r"[0-9a-fA-F]{64}", expected_sha256
     ):
         raise DomainValidationError("A valid transfer ID and SHA-256 are required.")
-    if not output_dir.is_dir():
-        raise DomainValidationError("A private, existing output directory is required.")
+    _check_output_directory(output_dir)
     artifact = output_dir / (transfer_id + ".bin")
     staged = output_dir / ("." + transfer_id + ".pending")
     digest = expected_sha256.lower()

@@ -1,6 +1,7 @@
 """Verify durable queue claims and completion using a controlled transport fixture."""
 
 import hashlib
+import os
 import sqlite3
 from contextlib import closing
 
@@ -333,3 +334,50 @@ def test_publication_flush_failure_preserves_verification_for_retry(work, monkey
     )
     assert published.read_bytes() == BYTES and not staged.exists()
     assert downloads == 1
+
+
+def test_worker_rejects_non_directory_before_claiming(work, monkeypatch):
+    service, arguments = work
+    output = arguments["output_dir"] / "not-a-directory"
+    output.write_bytes(b"unrelated file")
+
+    def no_network(*args, **kwargs):
+        pytest.fail("worker contacted the network before validating output")
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", no_network)
+    with pytest.raises(DomainValidationError, match="real directory"):
+        f01_worker.run_one(service, **(arguments | {"output_dir": output}))
+    job = service.get_transfer(tenant_id="owner", transfer_id=arguments["transfer_id"])
+    assert (job["status"], job["version"]) == ("queued", 1)
+    assert output.read_bytes() == b"unrelated file"
+
+
+def test_worker_checks_output_access_before_claiming(work, monkeypatch):
+    service, arguments = work
+    output = arguments["output_dir"] / "output"
+    output.mkdir(mode=0o700)
+    calls = []
+
+    def transfer(url, destination, **options):
+        calls.append(url)
+        destination.write_bytes(BYTES)
+        return "HTTP/2"
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", transfer)
+    if os.name == "posix":
+        output.chmod(0o755)
+        with pytest.raises(DomainValidationError, match="deny group and other access"):
+            f01_worker.run_one(service, **(arguments | {"output_dir": output}))
+        alias = output.parent / "alias"
+        alias.symlink_to(output, target_is_directory=True)
+        with pytest.raises(DomainValidationError, match="not a symlink"):
+            f01_worker.run_one(service, **(arguments | {"output_dir": alias}))
+        assert not calls
+        job = service.get_transfer(
+            tenant_id="owner", transfer_id=arguments["transfer_id"]
+        )
+        assert (job["status"], job["version"]) == ("queued", 1)
+        output.chmod(0o700)
+    receipt = f01_worker.run_one(service, **(arguments | {"output_dir": output}))
+    assert (output / receipt["artifact"]).read_bytes() == BYTES
+    assert calls == [URL]
