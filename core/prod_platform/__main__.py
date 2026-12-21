@@ -19,11 +19,12 @@ def main(argv: list[str] | None = None) -> int:
     backup = commands.add_parser("backup", help="Create a verified SQLite snapshot")
     backup.add_argument("--database", required=True, type=Path)
     backup.add_argument("--output", required=True, type=Path)
-    serve = commands.add_parser(
-        "serve", help="Start the loopback production health service"
-    )
+    serve = commands.add_parser("serve", help="Start the loopback production service")
     serve.add_argument("--database", required=True, type=Path)
     serve.add_argument("--port", type=int, default=8080)
+    serve.add_argument(
+        "--f01-console", action="store_true", help="Mount the F01 console and queue API"
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -31,9 +32,18 @@ def main(argv: list[str] | None = None) -> int:
             serve.error("--port must be between 1 and 65535")
         from aiohttp import web
 
-        from core.prod_platform.runtime import create_application
+        from app.services.prod_auth_guard import AuthConfigurationError
+        from core.prod_platform.runtime import (
+            FeatureUnavailableError,
+            create_application,
+        )
 
-        web.run_app(create_application(args.database), host="127.0.0.1", port=args.port)
+        try:
+            app = create_application(args.database, f01_console=args.f01_console)
+        except (AuthConfigurationError, FeatureUnavailableError) as error:
+            print(f"Production serve failed: {error}", file=sys.stderr)
+            return 1
+        web.run_app(app, host="127.0.0.1", port=args.port)
         return 0
 
     try:

@@ -83,3 +83,18 @@ def test_serve_command_starts_and_stops_http_process(tmp_path: Path) -> None:
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait(timeout=5)
+
+
+def test_requesting_uninstalled_f01_is_not_a_health_only_fallback(
+    tmp_path, monkeypatch, capsys
+):
+    from core.prod_platform.__main__ import main
+
+    # Also check this contract on composed builds, where the feature is installed.
+    monkeypatch.setitem(sys.modules, "core.prod_batch9.f01_runtime", None)
+    database = tmp_path / "uninstalled.db"
+    assert main(["serve", "--database", str(database), "--f01-console"]) == 1
+    result = capsys.readouterr()
+    assert "requires a build containing the F01 feature" in result.err
+    assert result.out == ""
+    assert not database.exists()

@@ -88,3 +88,23 @@ The local recovery test exercises an isolated restore, application startup,
 and persisted tenant and revocation state. Before rollout, repeat the drill
 in the target staging environment with approved data and verify the mounted
 product routes. A successful local rehearsal is not a deployment sign-off.
+
+### Opt-in F01 console and queue service
+
+On a build containing both the shared foundation and F01, configure
+`SVD_SIGNING_SECRET` and `SVD_ENCRYPTION_KEY` through the service's secret
+manager. Then run:
+
+```sh
+uv run --no-sync python -m core.prod_platform serve --database PATH --port 8080 --f01-console
+```
+
+Open `http://127.0.0.1:8080/workspace/batch-9` and use a provisioned F01
+operator credential. The listener remains on loopback; the option mounts only
+F01 data routes and the shared console. It fails before listening if the
+feature or its required configuration is absent. The API queues jobs but does
+not start a network worker. This is not external deployment verification.
+
+For an isolated, repeatable check of the composed launcher, run
+`python -m scripts.ci.smoke_f01_runtime` from the repository root. It uses
+a temporary database and exercises queue persistence across a restart.

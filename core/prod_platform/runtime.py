@@ -8,12 +8,16 @@ from aiohttp import web
 from core.prod_platform.migrations import apply_all_migrations
 
 
+class FeatureUnavailableError(RuntimeError):
+    """An explicitly requested feature is not present in this build."""
+
+
 async def health(request: web.Request) -> web.Response:
     """Report readiness after the application has started."""
     return web.json_response({"status": "ok"}, headers={"Cache-Control": "no-store"})
 
 
-def create_application(database: Path) -> web.Application:
+def create_application(database: Path, *, f01_console: bool = False) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
 
@@ -22,4 +26,18 @@ def create_application(database: Path) -> web.Application:
 
     app.on_startup.append(migrate)
     app.router.add_get("/healthz", health)
+    if f01_console:
+        try:
+            from core.prod_batch9.f01_runtime import configure_f01
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch9.f01_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F01 console requires a build containing the F01 feature."
+            ) from error
+
+        from core.prod_batch9.ui_console import mount_batch9_console
+
+        configure_f01(app, database)
+        mount_batch9_console(app)
     return app
