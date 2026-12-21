@@ -108,3 +108,28 @@ not start a network worker. This is not external deployment verification.
 For an isolated, repeatable check of the composed launcher, run
 `python -m scripts.ci.smoke_f01_runtime` from the repository root. It uses
 a temporary database and exercises queue persistence across a restart.
+
+### One approved F01 job
+
+On a composed build containing the F01 worker, provision a private writable
+artifact directory on a filesystem that supports hard links. Queue a job in the
+console or API using an operator credential. Verify the source is authorized
+and obtain its expected size and SHA-256 from a trusted source independently of
+the download. From the same service account and queue database, run:
+
+```sh
+uv run --no-sync python -m core.prod_batch9.f01_worker \
+  --database PATH --tenant TENANT_ID --transfer F01_TRANSFER_ID \
+  --approved-url APPROVED_HTTPS_URL --approved-origin APPROVED_HTTPS_ORIGIN \
+  --sha256 EXPECTED_SHA256 --output-dir PRIVATE_ARTIFACT_DIR
+```
+
+The host needs curl 8.4+ with HTTP/2 support and trusted certificates for the
+approved origin. The job URL must match the operator-approved URL exactly.
+The worker runs one job, not a daemon; it does not run automatically on API
+submission. The resulting local artifact is not served by the queue API.
+Compare its receipt and status. If a process stops after the artifact is
+published but before the receipt is written, reconcile the file and job
+manually; a retry does not overwrite the file. Do not expose this command as a
+remote job-execution endpoint. External staging, HTTP/3 success, range
+parallelism and crash recovery still require verification.
