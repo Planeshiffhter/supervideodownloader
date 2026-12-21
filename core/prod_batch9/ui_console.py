@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+
+from aiohttp import web
+
 MOUNT_PATH = "/workspace/batch-9"
 
 _CONSOLE_HTML = """<!DOCTYPE html>
@@ -149,7 +152,7 @@ _CONSOLE_HTML = """<!DOCTYPE html>
       <input id="f01Url" placeholder="HTTPS target URL" value="https://cdn.example.com/weights.bin" />
       <input id="f01Bytes" type="number" placeholder="Total bytes" value="104857600" />
       <input id="f01Streams" type="number" placeholder="Streams" value="8" />
-      <button onclick="createF01()">Create QUIC Transfer</button>
+      <button id="createF01Button" onclick="createF01()">Queue QUIC transfer</button>
     </div>
     <pre id="out-f01">[]</pre>
   </section>
@@ -196,6 +199,9 @@ _CONSOLE_HTML = """<!DOCTYPE html>
 
   <script>
     let activeTab = "f01";
+    let pendingF01 = null;
+    document.getElementById("authToken").addEventListener("input", () => { pendingF01 = null; });
+    document.getElementById("authMode").addEventListener("change", () => { pendingF01 = null; });
 
     const ENDPOINTS = {
       f01: "/api/v2/supervideodownloader/multi-stream-http-3-quic-accelerator/transfers",
@@ -269,15 +275,35 @@ _CONSOLE_HTML = """<!DOCTYPE html>
     }
 
     async function createF01() {
-      const data = await apiCall(ENDPOINTS.f01, {
-        method: "POST",
-        body: JSON.stringify({
-          target_url: document.getElementById("f01Url").value,
-          total_bytes: Number(document.getElementById("f01Bytes").value),
-          stream_count: Number(document.getElementById("f01Streams").value)
-        })
+      const button = document.getElementById("createF01Button");
+      if (button.disabled) return;
+      const body = JSON.stringify({
+        target_url: document.getElementById("f01Url").value,
+        total_bytes: Number(document.getElementById("f01Bytes").value),
+        stream_count: Number(document.getElementById("f01Streams").value)
       });
-      if (data) refreshActiveTab();
+      if (!window.crypto || !window.crypto.randomUUID) {
+        setStatus("error", "Open this console over HTTPS or loopback HTTP before queueing.");
+        return;
+      }
+      if (!pendingF01 || pendingF01.body !== body) {
+        pendingF01 = { body, key: window.crypto.randomUUID() };
+      }
+      const attempt = pendingF01;
+      button.disabled = true;
+      try {
+        const data = await apiCall(ENDPOINTS.f01, {
+          method: "POST",
+          headers: Object.assign(authHeaders(), { "Idempotency-Key": attempt.key }),
+          body
+        });
+        if (data) {
+          if (pendingF01 === attempt) pendingF01 = null;
+          if (activeTab === "f01") await refreshActiveTab();
+        }
+      } finally {
+        button.disabled = false;
+      }
     }
 
     async function createF02() {
@@ -333,3 +359,20 @@ _CONSOLE_HTML = """<!DOCTYPE html>
 def render_batch9_console_html() -> str:
     """Return the mounted interactive CRUD console HTML for Batch 9."""
     return _CONSOLE_HTML
+
+
+def mount_batch9_console(app: web.Application) -> None:
+    """Register the console shell; every data operation uses its API's auth."""
+
+    async def console(request: web.Request) -> web.Response:
+        return web.Response(
+            text=render_batch9_console_html(),
+            content_type="text/html",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'none'; connect-src 'self'",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    app.router.add_get(MOUNT_PATH, console)
