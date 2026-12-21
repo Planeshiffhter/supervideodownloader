@@ -55,8 +55,11 @@ def run_one(
     output_dir: Path,
     ca_bundle: Path | None = None,
     resume_publication: bool = False,
+    retry_degraded: bool = False,
 ) -> dict[str, Any]:
     """Claim one queued job, verify the response, and persist its result."""
+    if resume_publication and retry_degraded:
+        raise DomainValidationError("Publication recovery and retry are separate operations.")
     if not re.fullmatch(r"f01_tx_[0-9a-f]{16}", transfer_id) or not re.fullmatch(
         r"[0-9a-fA-F]{64}", expected_sha256
     ):
@@ -84,6 +87,9 @@ def run_one(
             raise DomainValidationError(
                 "The job has no matching verified artifact receipt."
             )
+    elif retry_degraded:
+        if transfer["status"] != "degraded":
+            raise DomainValidationError("Only a degraded transfer can be retried.")
     elif transfer["status"] != "queued":
         raise DomainValidationError("The job is not queued for the approved URL.")
 
@@ -148,7 +154,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--ca-bundle", type=Path)
-    parser.add_argument("--resume-publication", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--resume-publication", action="store_true")
+    mode.add_argument("--retry-degraded", action="store_true")
     args = parser.parse_args(argv)
     try:
         if not args.database.is_file():
@@ -171,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
             output_dir=args.output_dir,
             ca_bundle=args.ca_bundle,
             resume_publication=args.resume_publication,
+            retry_degraded=args.retry_degraded,
         )
     except (
         AuthConfigurationError,

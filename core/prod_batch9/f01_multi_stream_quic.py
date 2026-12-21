@@ -31,7 +31,7 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "streaming": {"verified", "fallback_h2", "degraded"},
     "fallback_h2": {"verified", "degraded"},
     "verified": {"completed"},
-    "degraded": {"fallback_h2", "queued"},
+    "degraded": {"fallback_h2", "queued", "negotiating_h3"},
     "completed": set(),
 }
 
@@ -338,7 +338,7 @@ class MultiStreamQuicAcceleratorService:
                 )
             if effective_status == "fallback_h2":
                 protocol, degraded_flag = "http2_tls_fallback", 1
-            elif effective_status == "queued":
+            elif effective_status in {"queued", "negotiating_h3"}:
                 protocol, degraded_flag = "http3_quic", 0
             else:
                 protocol = str(row["protocol"])

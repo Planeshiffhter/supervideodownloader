@@ -203,3 +203,40 @@ def test_new_attempt_does_not_inherit_previous_fallback(work, monkeypatch):
     assert f01_worker.run_one(service, **arguments)["protocol"] == "HTTP/3"
     job = service.get_transfer(tenant_id="owner", transfer_id=arguments["transfer_id"])
     assert job["degraded_fallback_used"] is False
+
+
+def test_operator_retry_claims_only_degraded_job(work, monkeypatch):
+    service, arguments = work
+    calls = []
+
+    def transfer(url, destination, **options):
+        calls.append(url)
+        if len(calls) == 1:
+            raise TransportError("origin unavailable")
+        job = service.get_transfer(
+            tenant_id="owner", transfer_id=arguments["transfer_id"]
+        )
+        assert job["status"] == "negotiating_h3"
+        with pytest.raises(DomainValidationError, match="Only a degraded"):
+            f01_worker.run_one(service, **arguments, retry_degraded=True)
+        destination.write_bytes(BYTES)
+        return "HTTP/2"
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", transfer)
+    with pytest.raises(DomainValidationError, match="Only a degraded"):
+        f01_worker.run_one(service, **arguments, retry_degraded=True)
+    with pytest.raises(TransportError, match="origin unavailable"):
+        f01_worker.run_one(service, **arguments)
+    with pytest.raises(DomainValidationError, match="not queued"):
+        f01_worker.run_one(service, **arguments)
+    pending = arguments["output_dir"] / ("." + arguments["transfer_id"] + ".pending")
+    pending.write_bytes(b"unexpected staging bytes")
+    with pytest.raises(FileExistsError):
+        f01_worker.run_one(service, **arguments, retry_degraded=True)
+    assert pending.read_bytes() == b"unexpected staging bytes"
+    pending.unlink()
+
+    result = f01_worker.run_one(service, **arguments, retry_degraded=True)
+    assert result["status"] == "completed"
+    assert (arguments["output_dir"] / result["artifact"]).read_bytes() == BYTES
+    assert calls == [URL, URL]
