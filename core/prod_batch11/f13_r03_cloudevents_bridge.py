@@ -6,6 +6,7 @@ import hmac
 import json
 import secrets
 import sqlite3
+from contextlib import closing
 from typing import Any
 
 from core.prod_batch11.repositories import (
@@ -564,67 +565,69 @@ class CloudEventsWorkflowBridgeService:
             "event_type": clean_event_type,
             "payload": payload,
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=clean_tenant,
-            scope=f"f13.dispatch_event:{clean_bridge}",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            return hit.response
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=clean_tenant,
+                scope=f"f13.dispatch_event:{clean_bridge}",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                return hit.response
 
-        with self._db.connect() as conn:
             bridge_row = self._fetch_bridge_row(conn, clean_tenant, clean_bridge)
-        bridge = self._row_to_bridge(bridge_row)
+            bridge = self._row_to_bridge(bridge_row)
 
-        if bridge["status"] != "active":
-            raise DomainValidationError(
-                f"Bridge '{clean_bridge}' is '{bridge['status']}' and cannot dispatch",
-                code="BRIDGE_NOT_ACTIVE",
-            )
-        if not hmac.compare_digest(clean_event_type, bridge["trigger_event_type"]):
-            raise DomainValidationError(
-                f"event_type '{clean_event_type}' does not match bridge "
-                f"trigger_event_type '{bridge['trigger_event_type']}'",
-                code="TRIGGER_EVENT_MISMATCH",
-            )
+            if bridge["status"] != "active":
+                raise DomainValidationError(
+                    f"Bridge '{clean_bridge}' is '{bridge['status']}' and cannot dispatch",
+                    code="BRIDGE_NOT_ACTIVE",
+                )
+            if not hmac.compare_digest(clean_event_type, bridge["trigger_event_type"]):
+                raise DomainValidationError(
+                    f"event_type '{clean_event_type}' does not match bridge "
+                    f"trigger_event_type '{bridge['trigger_event_type']}'",
+                    code="TRIGGER_EVENT_MISMATCH",
+                )
 
-        execution_order = list(bridge["topo_order"])
-        event_data = {
-            "action": "workflow.dispatched",
-            "bridge_id": clean_bridge,
-            "workflow_name": bridge["workflow_name"],
-            "trigger_event_type": clean_event_type,
-            "execution_order": execution_order,
-            "payload": payload,
-        }
-        cloudevent = self._shared.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=F13_EVENT_TYPE,
-            source=F13_SOURCE,
-            subject=f"bridge/{clean_bridge}",
-            data=event_data,
-        )
-        event_id = cloudevent["id"]
-        sig_input = (
-            f"1.0|{event_id}|{clean_tenant}|{F13_EVENT_TYPE}|{F13_SOURCE}|"
-            f"bridge/{clean_bridge}|{cloudevent['time']}|{canonical_json(event_data)}"
-        )
-        envelope_hmac = cloudevent["signature_hmac"]
-        if not verify_hmac_sha256(self._signing_secret, sig_input, envelope_hmac):
-            envelope_hmac = hmac_sha256_hex(self._signing_secret, sig_input)
-
-        run_id = f"run_{secrets.token_hex(12)}"
-        created_at = utc_now_iso()
-        run_status = "completed"
-        output_json = canonical_json(
-            {
+            execution_order = list(bridge["topo_order"])
+            event_data = {
+                "action": "workflow.dispatched",
+                "bridge_id": clean_bridge,
+                "workflow_name": bridge["workflow_name"],
+                "trigger_event_type": clean_event_type,
                 "execution_order": execution_order,
-                "dispatched_event_type": clean_event_type,
+                "payload": payload,
             }
-        )
+            cloudevent = self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=clean_tenant,
+                event_type=F13_EVENT_TYPE,
+                source=F13_SOURCE,
+                subject=f"bridge/{clean_bridge}",
+                data=event_data,
+            )
+            event_id = cloudevent["id"]
+            sig_input = (
+                f"1.0|{event_id}|{clean_tenant}|{F13_EVENT_TYPE}|{F13_SOURCE}|"
+                f"bridge/{clean_bridge}|{cloudevent['time']}|{canonical_json(event_data)}"
+            )
+            envelope_hmac = cloudevent["signature_hmac"]
+            if not verify_hmac_sha256(self._signing_secret, sig_input, envelope_hmac):
+                envelope_hmac = hmac_sha256_hex(self._signing_secret, sig_input)
 
-        with self._db.connect() as conn:
+            run_id = f"run_{secrets.token_hex(12)}"
+            created_at = utc_now_iso()
+            run_status = "completed"
+            output_json = canonical_json(
+                {
+                    "execution_order": execution_order,
+                    "dispatched_event_type": clean_event_type,
+                }
+            )
+
             conn.execute(
                 """
                 INSERT INTO svd_b11_f13_workflow_runs (
@@ -646,34 +649,34 @@ class CloudEventsWorkflowBridgeService:
                     created_at,
                 ),
             )
-            conn.commit()
             run_row = conn.execute(
                 "SELECT * FROM svd_b11_f13_workflow_runs WHERE id = ? AND tenant_id = ?",
                 (run_id, clean_tenant),
             ).fetchone()
-
-        result = self._row_to_run(run_row)
-        self._shared.record_usage(
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            feature_code=F13_FEATURE_CODE,
-            operation="dispatch_event",
-            units=float(len(execution_order)),
-            cost_micro_usd=250 * len(execution_order),
-            metadata={
-                "bridge_id": clean_bridge,
-                "run_id": run_id,
-                "event_id": event_id,
-            },
-        )
-        self._shared.save_idempotency(
-            tenant_id=clean_tenant,
-            scope=f"f13.dispatch_event:{clean_bridge}",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
-        )
+            result = self._row_to_run(run_row)
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                feature_code=F13_FEATURE_CODE,
+                operation="dispatch_event",
+                units=float(len(execution_order)),
+                cost_micro_usd=250 * len(execution_order),
+                metadata={
+                    "bridge_id": clean_bridge,
+                    "run_id": run_id,
+                    "event_id": event_id,
+                },
+            )
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=clean_tenant,
+                scope=f"f13.dispatch_event:{clean_bridge}",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=result,
+                status_code=201,
+            )
         self._circuit_breaker.record_success(clean_tenant)
         return result
 

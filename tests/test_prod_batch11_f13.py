@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -460,3 +462,76 @@ def test_rate_limiter_and_circuit_breaker(db: Batch11SqliteDatabase) -> None:
 
     cb_now[0] += 31.0
     assert cb_service.list_bridges("tenant-cb") == []
+
+
+def test_dispatch_rolls_back_outbox_and_run_when_metering_fails(
+    service, db, shared_repo
+):
+    tenant = "tenant-rollback"
+    bridge = service.create_bridge(
+        tenant,
+        "operator",
+        workflow_name="media-pipeline",
+        trigger_event_type="com.example.video.uploaded.v1",
+        target_endpoint="https://hooks.example.com/workflow",
+        steps_dag=DEFAULT_DAG,
+    )
+    with db.connect() as connection:
+        connection.execute("""
+            CREATE TRIGGER fail_dispatch_metering BEFORE INSERT ON svd_b11_usage_ledger
+            WHEN NEW.operation = 'dispatch_event'
+            BEGIN SELECT RAISE(ABORT, 'forced metering failure'); END
+        """)
+    before = len(shared_repo.list_cloudevents(tenant_id=tenant))
+    options = {
+        "event_type": "com.example.video.uploaded.v1",
+        "payload": {"asset_id": "fixture"},
+        "idempotency_key": "attempt-once",
+    }
+    with pytest.raises(sqlite3.IntegrityError, match="forced metering failure"):
+        service.dispatch_event(tenant, "operator", bridge["id"], **options)
+    assert service.list_runs(tenant, bridge["id"]) == []
+    assert len(shared_repo.list_cloudevents(tenant_id=tenant)) == before
+    with db.connect() as connection:
+        connection.execute("DROP TRIGGER fail_dispatch_metering")
+    first = service.dispatch_event(tenant, "operator", bridge["id"], **options)
+    repeat = service.dispatch_event(tenant, "operator", bridge["id"], **options)
+    assert repeat == first
+    assert len(service.list_runs(tenant, bridge["id"])) == 1
+    assert len(shared_repo.list_cloudevents(tenant_id=tenant)) == before + 1
+
+
+def test_concurrent_same_key_has_one_durable_dispatch(service, db):
+    tenant = "tenant-concurrent"
+    event = "com.example.video.uploaded.v1"
+    bridge = service.create_bridge(
+        tenant,
+        "operator",
+        workflow_name="media-pipeline",
+        trigger_event_type=event,
+        target_endpoint="https://hooks.example.com/workflow",
+        steps_dag=DEFAULT_DAG,
+    )
+
+    def enqueue(_):
+        return service.dispatch_event(
+            tenant,
+            "operator",
+            bridge["id"],
+            event_type=event,
+            payload={"asset_id": "fixture"},
+            idempotency_key="once",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(enqueue, range(2))
+    assert first == second
+    assert len(service.list_runs(tenant, bridge["id"])) == 1
+    with db.connect() as connection:
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM svd_b11_usage_ledger WHERE tenant_id = ? AND operation = 'dispatch_event'",
+                (tenant,),
+            ).fetchone()[0]
+            == 1
+        )
