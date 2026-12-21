@@ -135,8 +135,15 @@ If it stops after reaching `verified`, rerun the same command with
 does not contact the origin again, and refuses to replace unrelated files.
 It can also return the existing receipt for a previously completed job.
 
-If the job never reached `verified`, reconcile its pending file and database
-state manually before retrying; the worker does not infer verified state.
+If transport failed and the job is now `degraded`, resolve the cause and
+rerun the same approved worker command with `--retry-degraded`. This is
+an explicit new download with the same authorized URL, byte count, and
+operator-supplied digest. It refuses to proceed if a pending or final file
+already exists. Do not remove or replace unexplained files to force a retry.
+
+For a job stranded in any other pre-verified state, reconcile its pending
+file and database state manually; the worker does not infer verified state
+or reclaim a possibly active worker.
 Do not expose this command as a remote job-execution endpoint. External
 staging, successful HTTP/3, range parallelism, and power-loss recovery still
 require verification.
