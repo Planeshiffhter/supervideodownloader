@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import secrets
+from contextlib import closing
 from typing import Any
 
 from core.prod_batch9.repositories import (
@@ -31,6 +32,21 @@ SUPPORTED_RPC_METHODS: tuple[str, ...] = (
     "svd.verify",
 )
 GENESIS_HASH = "0" * 64
+
+
+def _validate_methods(value: Any) -> list[str]:
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(
+            not isinstance(method, str) or method not in SUPPORTED_RPC_METHODS
+            for method in value
+        )
+    ):
+        raise DomainValidationError(
+            "allowed_methods must be a non-empty list of supported methods."
+        )
+    return list(dict.fromkeys(value))
 
 
 class HeadlessJsonRpcDaemonService:
@@ -74,14 +90,9 @@ class HeadlessJsonRpcDaemonService:
         )
         policy_order = topological_sort_dag(nodes, edges)
 
-        methods = list(dict.fromkeys(allowed_methods or list(SUPPORTED_RPC_METHODS)))
-        if not methods:
-            raise DomainValidationError("allowed_methods cannot be empty.")
-        invalid_methods = [m for m in methods if m not in SUPPORTED_RPC_METHODS]
-        if invalid_methods:
-            raise DomainValidationError(
-                f"Unsupported JSON-RPC methods: {invalid_methods}. Allowed: {list(SUPPORTED_RPC_METHODS)}."
-            )
+        methods = _validate_methods(
+            list(SUPPORTED_RPC_METHODS) if allowed_methods is None else allowed_methods
+        )
 
         req_payload = {
             "daemon_name": cleaned_name,
@@ -216,7 +227,8 @@ class HeadlessJsonRpcDaemonService:
         self.db.rate_limiter.consume(tenant_id)
         self.db.circuit_breaker.check(tenant_id)
         now = utc_now_iso()
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_core_f05_state_f05
@@ -232,17 +244,17 @@ class HeadlessJsonRpcDaemonService:
                     f"Version mismatch for daemon '{daemon_id}': expected {expected_version}, got {current_ver}.",
                     current_version=current_ver,
                 )
-            new_methods = (
-                list(dict.fromkeys(allowed_methods))
-                if allowed_methods is not None
-                else json.loads(row["allowed_methods_json"])
+            new_methods = _validate_methods(
+                json.loads(row["allowed_methods_json"])
+                if allowed_methods is None
+                else allowed_methods
             )
-            if not new_methods or any(
-                m not in SUPPORTED_RPC_METHODS for m in new_methods
-            ):
-                raise DomainValidationError("Invalid allowed_methods list.")
             new_status = status if status is not None else str(row["status"])
-            if new_status not in {"active", "paused", "drained"}:
+            if not isinstance(new_status, str) or new_status not in (
+                "active",
+                "paused",
+                "drained",
+            ):
                 raise DomainValidationError(
                     "status must be active, paused, or drained."
                 )
@@ -307,12 +319,24 @@ class HeadlessJsonRpcDaemonService:
             raise DomainValidationError(
                 "jsonrpc field must be '2.0'.", code="INVALID_JSONRPC_VERSION"
             )
-        if not request_id or not isinstance(request_id, str):
+        if not isinstance(request_id, str) or not request_id.strip():
             raise DomainValidationError("request_id must be a non-empty string.")
-        rpc_params = params if isinstance(params, dict) else {}
+        if not isinstance(method, str) or not method.strip():
+            raise DomainValidationError("method must be a non-empty string.")
+        if params is not None and not isinstance(params, dict):
+            raise DomainValidationError("params must be a JSON object or null.")
+        rpc_params = {} if params is None else params
+        try:
+            json.dumps(rpc_params, allow_nan=False)
+            encoded_params = canonical_json(rpc_params).encode()
+        except (TypeError, ValueError, RecursionError) as error:
+            raise DomainValidationError(
+                "params must be a valid JSON object."
+            ) from error
 
         now = utc_now_iso()
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_core_f05_state_f05
@@ -346,7 +370,7 @@ class HeadlessJsonRpcDaemonService:
             prev_hash = str(last["entry_hash"]) if last is not None else GENESIS_HASH
 
             entry_id = f"f05_aud_{secrets.token_hex(8)}"
-            params_sha256 = sha256_hex(canonical_json(rpc_params).encode())
+            params_sha256 = sha256_hex(encoded_params)
             entry_hash = sha256_hex(
                 f"{prev_hash}|{entry_id}|{daemon_id}|{tenant_id}|{actor_id}|{method}|{request_id}|{params_sha256}|{now}".encode()
             )
