@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import re
 import secrets
 import sqlite3
 from contextlib import closing, nullcontext
-from typing import Any
+from typing import Any, BinaryIO
 
 from core.prod_batch9.repositories import (
     Batch9SqliteDatabase,
@@ -527,7 +528,7 @@ class ResumableBlake3FetcherService:
                 (tenant, clean_id, total, chunk_size, chunk_size, total),
             ).fetchone()
             bytes_verified = int(sum_row["verified_total"])
-            new_status = "completed" if bytes_verified == total else "streaming"
+            new_status = "verifying" if bytes_verified == total else "streaming"
             new_version = row["version"] + 1
             new_checksum = self._compute_audit_checksum(
                 fetch_id=clean_id,
@@ -620,6 +621,132 @@ class ResumableBlake3FetcherService:
         self._db.circuit_breaker.record_success(tenant)
         return result
 
+    def verify_artifact(
+        self,
+        *,
+        tenant_id: str,
+        actor_id: str,
+        fetch_id: str,
+        expected_version: int,
+        artifact: BinaryIO,
+    ) -> dict[str, Any]:
+        """Verify a caller-owned binary stream before recording completion."""
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        actor = _validate_non_empty_str(actor_id, "actor_id")
+        clean_id = _validate_non_empty_str(fetch_id, "fetch_id")
+        version = _validate_positive_int(expected_version, "expected_version")
+
+        def read(conn):
+            row = conn.execute(
+                "SELECT * FROM supervideodownloader_core_f02_state_f02 WHERE tenant_id = ? AND id = ?",
+                (tenant, clean_id),
+            ).fetchone()
+            if row is None:
+                raise ResourceNotFoundError("Fetch not found for this tenant.")
+            if row["version"] != version:
+                raise OptimisticLockError(
+                    "Fetch changed before artifact verification.",
+                    current_version=row["version"],
+                )
+            if row["bytes_verified"] != row["total_bytes"] or row["status"] not in {
+                "verifying",
+                "completed",
+            }:
+                raise DomainValidationError(
+                    "The full checkpoint range is not ready for verification.",
+                    code="ARTIFACT_NOT_READY",
+                )
+            return row
+
+        self._db.rate_limiter.consume(tenant)
+        self._db.circuit_breaker.check(tenant)
+        with closing(self._db.connect()) as conn:
+            original = read(conn)
+
+        remaining = original["total_bytes"]
+        digest = hashlib.blake2b(digest_size=32)
+        while remaining:
+            read_size = min(remaining, 1024**2)
+            chunk = artifact.read(read_size)
+            if not isinstance(chunk, bytes) or not 0 < len(chunk) <= read_size:
+                raise DomainValidationError(
+                    "Artifact length does not match the job.",
+                    code="ARTIFACT_LENGTH_MISMATCH",
+                )
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if artifact.read(1) != b"":
+            raise DomainValidationError(
+                "Artifact length does not match the job.",
+                code="ARTIFACT_LENGTH_MISMATCH",
+            )
+        actual = digest.hexdigest()
+        if not hmac.compare_digest(actual, original["expected_blake2b_256"]):
+            raise DomainValidationError(
+                "Artifact digest does not match the job.",
+                code="ARTIFACT_DIGEST_MISMATCH",
+            )
+
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = read(conn)
+            payload = json.loads(row["payload_json"])
+            if (
+                row["status"] == "completed"
+                and payload.get("verified_artifact_blake2b_256") == actual
+            ):
+                return self._row_to_fetch(row)
+            payload["verified_artifact_blake2b_256"] = actual
+            next_version = version + 1
+            checksum = self._compute_audit_checksum(
+                fetch_id=clean_id,
+                tenant_id=tenant,
+                source_url=row["source_url"],
+                dataset_name=row["dataset_name"],
+                total_bytes=row["total_bytes"],
+                chunk_size_bytes=row["chunk_size_bytes"],
+                worker_concurrency=row["worker_concurrency"],
+                expected_blake2b_256=row["expected_blake2b_256"],
+                bytes_verified=row["bytes_verified"],
+                status="completed",
+                version=next_version,
+            )
+            conn.execute(
+                """
+                UPDATE supervideodownloader_core_f02_state_f02
+                SET status = 'completed', payload_json = ?, audit_checksum = ?, version = ?, updated_at = ?
+                WHERE tenant_id = ? AND id = ? AND version = ?
+                """,
+                (
+                    canonical_json(payload),
+                    checksum,
+                    next_version,
+                    utc_now_iso(),
+                    tenant,
+                    clean_id,
+                    version,
+                ),
+            )
+            self._db.emit_cloudevent(
+                connection=conn,
+                event_type=CLOUDEVENT_TYPE,
+                source=CLOUDEVENT_SOURCE,
+                subject=clean_id,
+                tenant_id=tenant,
+                actor_id=actor,
+                data={
+                    "action": "artifact_verified",
+                    "fetch_id": clean_id,
+                    "version": next_version,
+                },
+            )
+            return self._row_to_fetch(
+                conn.execute(
+                    "SELECT * FROM supervideodownloader_core_f02_state_f02 WHERE tenant_id = ? AND id = ?",
+                    (tenant, clean_id),
+                ).fetchone()
+            )
+
     def update_backpressure(
         self,
         *,
@@ -651,6 +778,10 @@ class ResumableBlake3FetcherService:
         new_status: str | None = None
         if status is not None:
             candidate = _validate_non_empty_str(status, "status").lower()
+            if candidate == "completed":
+                raise DomainValidationError(
+                    "Completion requires full artifact verification."
+                )
             if candidate not in ALLOWED_STATUSES:
                 raise DomainValidationError(f"Unsupported fetch status '{candidate}'.")
             new_status = candidate

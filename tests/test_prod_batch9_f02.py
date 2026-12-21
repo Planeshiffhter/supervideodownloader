@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -207,7 +208,7 @@ def test_chunk_checkpoint_resume_to_completion(tmp_path: Path) -> None:
         chunk_bytes=chunk1,
         expected_chunk_blake2b=blake2b_256_hex(chunk1),
     )
-    assert after_c1["status"] == "completed"
+    assert after_c1["status"] == "verifying"
     assert after_c1["bytes_verified"] == 128
     assert len(after_c1["checkpoints"]) == 2
     assert after_c1["audit_checksum"] != created["audit_checksum"]
@@ -476,7 +477,7 @@ def test_checkpoint_rejects_invalid_ranges_and_replays_exactly_once(tmp_path):
     last = svc.checkpoint_chunk(
         **args, chunk_index=0, byte_offset=0, chunk_bytes=b"abcd"
     )
-    assert (last["status"], last["bytes_verified"]) == ("completed", 7)
+    assert (last["status"], last["bytes_verified"]) == ("verifying", 7)
     with db.connect() as conn:
         usage = conn.execute(
             "SELECT COUNT(*) FROM svd_b9_usage_ledger WHERE resource_id = ? AND operation = 'checkpoint_chunk'",
@@ -530,6 +531,58 @@ def test_checkpoint_rolls_back_when_outbox_write_fails(tmp_path):
         conn.execute("DROP TRIGGER fail_checkpoint_outbox")
     done = svc.checkpoint_chunk(**args)
     assert svc.checkpoint_chunk(**args)["version"] == done["version"]
-    assert (done["status"], done["bytes_verified"]) == ("completed", 4)
+    assert (done["status"], done["bytes_verified"]) == ("verifying", 4)
     with db.connect() as conn:
         assert conn.execute(usage_sql).fetchone()[0] == 1
+
+
+def test_full_artifact_verification_is_required_for_completion(tmp_path):
+    _, service = _make_service(tmp_path)
+    contents = b"approved artifact"
+    identity = {"tenant_id": "tenant-finalize", "actor_id": "operator"}
+    _, job = service.create_fetch(
+        **identity,
+        source_url=VALID_URL,
+        dataset_name="complete-fixture",
+        total_bytes=len(contents),
+        chunk_size_bytes=len(contents),
+        expected_blake2b_256=blake2b_256_hex(contents),
+    )
+    args = identity | {"fetch_id": job["id"]}
+    with pytest.raises(DomainValidationError, match="full artifact"):
+        service.update_backpressure(**args, expected_version=1, status="completed")
+    with pytest.raises(DomainValidationError) as unready:
+        service.verify_artifact(**args, expected_version=1, artifact=BytesIO(contents))
+    assert unready.value.code == "ARTIFACT_NOT_READY"
+    covered = service.checkpoint_chunk(
+        **args, chunk_index=0, byte_offset=0, chunk_bytes=contents
+    )
+    assert covered["status"] == "verifying"
+    for candidate, code in (
+        (b"x" * len(contents), "ARTIFACT_DIGEST_MISMATCH"),
+        (contents[:-1], "ARTIFACT_LENGTH_MISMATCH"),
+        (contents + b"!", "ARTIFACT_LENGTH_MISMATCH"),
+    ):
+        with pytest.raises(DomainValidationError) as rejected:
+            service.verify_artifact(
+                **args, expected_version=covered["version"], artifact=BytesIO(candidate)
+            )
+        assert rejected.value.code == code
+        assert (
+            service.get_fetch(tenant_id=identity["tenant_id"], fetch_id=job["id"])[
+                "status"
+            ]
+            == "verifying"
+        )
+    artifact = tmp_path / "downloaded.bin"
+    artifact.write_bytes(contents)
+    with artifact.open("rb") as stream:
+        done = service.verify_artifact(
+            **args, expected_version=covered["version"], artifact=stream
+        )
+    assert done["status"] == "completed"
+    assert done["payload"]["verified_artifact_blake2b_256"] == blake2b_256_hex(contents)
+    with pytest.raises(OptimisticLockError):
+        service.verify_artifact(
+            **args, expected_version=covered["version"], artifact=BytesIO(contents)
+        )
