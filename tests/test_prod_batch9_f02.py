@@ -440,3 +440,49 @@ def test_rate_limiter_enforced(tmp_path: Path) -> None:
     svc.list_fetches(tenant_id="tenant-rl")
     with pytest.raises(RateLimitExceededError):
         svc.list_fetches(tenant_id="tenant-rl")
+
+
+def test_checkpoint_rejects_invalid_ranges_and_replays_exactly_once(tmp_path):
+    db, svc = _make_service(tmp_path)
+    _, created = svc.create_fetch(
+        tenant_id="tenant-a",
+        actor_id="worker",
+        source_url=VALID_URL,
+        dataset_name="range-fixture",
+        total_bytes=7,
+        chunk_size_bytes=4,
+        expected_blake2b_256=blake2b_256_hex(b"abcdefg"),
+    )
+    args = {"tenant_id": "tenant-a", "actor_id": "worker", "fetch_id": created["id"]}
+    for index, offset, content in [(1, 0, b"efg"), (2, 8, b"xx"), (0, 0, b"abcdefg")]:
+        with pytest.raises(DomainValidationError) as invalid:
+            svc.checkpoint_chunk(
+                **args, chunk_index=index, byte_offset=offset, chunk_bytes=content
+            )
+        assert invalid.value.code == "INVALID_CHUNK_RANGE"
+
+    first = svc.checkpoint_chunk(
+        **args, chunk_index=1, byte_offset=4, chunk_bytes=b"efg"
+    )
+    replay = svc.checkpoint_chunk(
+        **args, chunk_index=1, byte_offset=4, chunk_bytes=b"efg"
+    )
+    assert (first["status"], first["bytes_verified"]) == ("streaming", 3)
+    assert replay["version"] == first["version"]
+    with pytest.raises(DomainValidationError) as conflict:
+        svc.checkpoint_chunk(**args, chunk_index=1, byte_offset=4, chunk_bytes=b"efX")
+    assert conflict.value.code == "CHECKPOINT_CONFLICT"
+    last = svc.checkpoint_chunk(
+        **args, chunk_index=0, byte_offset=0, chunk_bytes=b"abcd"
+    )
+    assert (last["status"], last["bytes_verified"]) == ("completed", 7)
+    with db.connect() as conn:
+        usage = conn.execute(
+            "SELECT COUNT(*) FROM svd_b9_usage_ledger WHERE resource_id = ? AND operation = 'checkpoint_chunk'",
+            (created["id"],),
+        ).fetchone()[0]
+        events = conn.execute(
+            "SELECT COUNT(*) FROM svd_b9_cloudevents_outbox WHERE subject = ? AND json_extract(data_json, '$.action') = 'checkpoint_chunk'",
+            (created["id"],),
+        ).fetchone()[0]
+    assert (usage, events) == (2, 2)

@@ -6,6 +6,7 @@ import hmac
 import json
 import re
 import secrets
+from contextlib import closing
 from typing import Any
 
 from core.prod_batch9.repositories import (
@@ -417,7 +418,8 @@ class ResumableBlake3FetcherService:
                 )
 
         now = utc_now_iso()
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT id, tenant_id, idempotency_key, source_url, dataset_name,
@@ -434,68 +436,84 @@ class ResumableBlake3FetcherService:
                     f"Fetch '{clean_id}' not found for tenant '{tenant}'."
                 )
 
+            total = row["total_bytes"]
+            chunk_size = row["chunk_size_bytes"]
+            required_offset = clean_index * chunk_size
+            if (
+                required_offset >= total
+                or clean_offset != required_offset
+                or len(raw_bytes) != min(chunk_size, total - required_offset)
+            ):
+                raise DomainValidationError(
+                    "Checkpoint does not match its planned byte range.",
+                    code="INVALID_CHUNK_RANGE",
+                )
+
             existing_cp = conn.execute(
                 """
-                SELECT checkpoint_id
+                SELECT checkpoint_id, fetch_id, tenant_id, chunk_index, byte_offset,
+                       byte_length, blake2b_256, sha256_hex, verified, updated_at
                 FROM svd_b9_f02_chunk_checkpoints
                 WHERE tenant_id = ? AND fetch_id = ? AND chunk_index = ?
                 """,
                 (tenant, clean_id, clean_index),
             ).fetchone()
-
             if existing_cp is not None:
-                checkpoint_id = existing_cp["checkpoint_id"]
-                conn.execute(
-                    """
-                    UPDATE svd_b9_f02_chunk_checkpoints
-                    SET byte_offset = ?, byte_length = ?, blake2b_256 = ?,
-                        sha256_hex = ?, verified = 1, updated_at = ?
-                    WHERE checkpoint_id = ? AND tenant_id = ?
-                    """,
-                    (
-                        clean_offset,
-                        len(raw_bytes),
-                        actual_blake2b,
-                        actual_sha256,
-                        now,
-                        checkpoint_id,
-                        tenant,
-                    ),
+                if (
+                    existing_cp["byte_offset"] != clean_offset
+                    or existing_cp["byte_length"] != len(raw_bytes)
+                    or existing_cp["blake2b_256"] != actual_blake2b
+                    or existing_cp["sha256_hex"] != actual_sha256
+                    or not existing_cp["verified"]
+                ):
+                    raise DomainValidationError(
+                        "A different checkpoint already exists for this chunk.",
+                        code="CHECKPOINT_CONFLICT",
+                    )
+                result = self._row_to_fetch(
+                    row, checkpoints=self._fetch_checkpoints(tenant, clean_id)
                 )
-            else:
-                checkpoint_id = f"cp_{secrets.token_hex(12)}"
-                conn.execute(
-                    """
-                    INSERT INTO svd_b9_f02_chunk_checkpoints
-                    (checkpoint_id, fetch_id, tenant_id, chunk_index, byte_offset,
-                     byte_length, blake2b_256, sha256_hex, verified, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-                    """,
-                    (
-                        checkpoint_id,
-                        clean_id,
-                        tenant,
-                        clean_index,
-                        clean_offset,
-                        len(raw_bytes),
-                        actual_blake2b,
-                        actual_sha256,
-                        now,
-                    ),
-                )
+                result["checkpoint"] = {
+                    key: value
+                    for key, value in self._row_to_checkpoint(existing_cp).items()
+                    if key not in {"fetch_id", "tenant_id"}
+                }
+                return result
+
+            checkpoint_id = f"cp_{secrets.token_hex(12)}"
+            conn.execute(
+                """
+                INSERT INTO svd_b9_f02_chunk_checkpoints
+                (checkpoint_id, fetch_id, tenant_id, chunk_index, byte_offset,
+                 byte_length, blake2b_256, sha256_hex, verified, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (
+                    checkpoint_id,
+                    clean_id,
+                    tenant,
+                    clean_index,
+                    clean_offset,
+                    len(raw_bytes),
+                    actual_blake2b,
+                    actual_sha256,
+                    now,
+                ),
+            )
 
             sum_row = conn.execute(
                 """
                 SELECT COALESCE(SUM(byte_length), 0) AS verified_total
                 FROM svd_b9_f02_chunk_checkpoints
                 WHERE tenant_id = ? AND fetch_id = ? AND verified = 1
+                  AND chunk_index >= 0 AND byte_offset >= 0 AND byte_offset < ?
+                  AND byte_offset = chunk_index * ?
+                  AND byte_length = MIN(?, ? - byte_offset)
                 """,
-                (tenant, clean_id),
+                (tenant, clean_id, total, chunk_size, chunk_size, total),
             ).fetchone()
             bytes_verified = int(sum_row["verified_total"])
-            new_status = (
-                "completed" if bytes_verified >= row["total_bytes"] else "streaming"
-            )
+            new_status = "completed" if bytes_verified == total else "streaming"
             new_version = row["version"] + 1
             new_checksum = self._compute_audit_checksum(
                 fetch_id=clean_id,
