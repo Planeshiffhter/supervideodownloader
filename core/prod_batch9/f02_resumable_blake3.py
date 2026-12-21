@@ -223,36 +223,38 @@ class ResumableBlake3FetcherService:
             "worker_concurrency": clean_concurrency,
             "expected_blake2b_256": clean_digest,
         }
-        cached = self._db.check_idempotency(
-            tenant_id=tenant,
-            scope=IDEMPOTENCY_SCOPE_CREATE,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-        )
-        if cached is not None:
-            return cached
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cached = self._db.check_idempotency(
+                tenant_id=tenant,
+                scope=IDEMPOTENCY_SCOPE_CREATE,
+                idempotency_key=idempotency_key,
+                request_payload=request_payload,
+                connection=conn,
+            )
+            if cached is not None:
+                return cached
 
-        fetch_id = f"f02_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        status = "queued"
-        version = 1
-        bytes_verified = 0
-        payload = {"hash_algorithm": "blake2b-256", "resumable": True}
-        audit_checksum = self._compute_audit_checksum(
-            fetch_id=fetch_id,
-            tenant_id=tenant,
-            source_url=clean_url,
-            dataset_name=clean_name,
-            total_bytes=clean_total_bytes,
-            chunk_size_bytes=clean_chunk_size,
-            worker_concurrency=clean_concurrency,
-            expected_blake2b_256=clean_digest,
-            bytes_verified=bytes_verified,
-            status=status,
-            version=version,
-        )
+            fetch_id = f"f02_{secrets.token_hex(12)}"
+            now = utc_now_iso()
+            status = "queued"
+            version = 1
+            bytes_verified = 0
+            payload = {"hash_algorithm": "blake2b-256", "resumable": True}
+            audit_checksum = self._compute_audit_checksum(
+                fetch_id=fetch_id,
+                tenant_id=tenant,
+                source_url=clean_url,
+                dataset_name=clean_name,
+                total_bytes=clean_total_bytes,
+                chunk_size_bytes=clean_chunk_size,
+                worker_concurrency=clean_concurrency,
+                expected_blake2b_256=clean_digest,
+                bytes_verified=bytes_verified,
+                status=status,
+                version=version,
+            )
 
-        with self._db.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO supervideodownloader_core_f02_state_f02
@@ -282,63 +284,66 @@ class ResumableBlake3FetcherService:
                 ),
             )
 
-        record = {
-            "id": fetch_id,
-            "tenant_id": tenant,
-            "idempotency_key": idempotency_key,
-            "source_url": clean_url,
-            "dataset_name": clean_name,
-            "total_bytes": clean_total_bytes,
-            "chunk_size_bytes": clean_chunk_size,
-            "worker_concurrency": clean_concurrency,
-            "expected_blake2b_256": clean_digest,
-            "bytes_verified": bytes_verified,
-            "status": status,
-            "payload": payload,
-            "audit_checksum": audit_checksum,
-            "version": version,
-            "created_at": now,
-            "updated_at": now,
-            "checkpoints": [],
-        }
-
-        self._db.save_idempotency(
-            tenant_id=tenant,
-            scope=IDEMPOTENCY_SCOPE_CREATE,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-            status_code=201,
-            response_payload=record,
-        )
-        self._db.record_usage(
-            tenant_id=tenant,
-            actor_id=actor,
-            feature_id=FEATURE_ID,
-            resource_id=fetch_id,
-            operation="create_fetch",
-            units=1.0,
-            unit_kind="ops",
-            metadata={
-                "total_bytes": clean_total_bytes,
-                "worker_concurrency": clean_concurrency,
-            },
-        )
-        self._db.emit_cloudevent(
-            event_type=CLOUDEVENT_TYPE,
-            source=CLOUDEVENT_SOURCE,
-            subject=fetch_id,
-            tenant_id=tenant,
-            actor_id=actor,
-            data={
-                "action": "create_fetch",
-                "fetch_id": fetch_id,
+            record = {
+                "id": fetch_id,
+                "tenant_id": tenant,
+                "idempotency_key": idempotency_key,
+                "source_url": clean_url,
                 "dataset_name": clean_name,
                 "total_bytes": clean_total_bytes,
+                "chunk_size_bytes": clean_chunk_size,
                 "worker_concurrency": clean_concurrency,
+                "expected_blake2b_256": clean_digest,
+                "bytes_verified": bytes_verified,
                 "status": status,
+                "payload": payload,
+                "audit_checksum": audit_checksum,
                 "version": version,
-            },
-        )
+                "created_at": now,
+                "updated_at": now,
+                "checkpoints": [],
+            }
+
+            self._db.save_idempotency(
+                tenant_id=tenant,
+                scope=IDEMPOTENCY_SCOPE_CREATE,
+                idempotency_key=idempotency_key,
+                request_payload=request_payload,
+                connection=conn,
+                status_code=201,
+                response_payload=record,
+            )
+            self._db.record_usage(
+                tenant_id=tenant,
+                actor_id=actor,
+                feature_id=FEATURE_ID,
+                resource_id=fetch_id,
+                operation="create_fetch",
+                connection=conn,
+                units=1.0,
+                unit_kind="ops",
+                metadata={
+                    "total_bytes": clean_total_bytes,
+                    "worker_concurrency": clean_concurrency,
+                },
+            )
+            self._db.emit_cloudevent(
+                event_type=CLOUDEVENT_TYPE,
+                source=CLOUDEVENT_SOURCE,
+                subject=fetch_id,
+                tenant_id=tenant,
+                actor_id=actor,
+                connection=conn,
+                data={
+                    "action": "create_fetch",
+                    "fetch_id": fetch_id,
+                    "dataset_name": clean_name,
+                    "total_bytes": clean_total_bytes,
+                    "worker_concurrency": clean_concurrency,
+                    "status": status,
+                    "version": version,
+                },
+            )
         self._db.circuit_breaker.record_success(tenant)
         return 201, record
 
@@ -370,7 +375,8 @@ class ResumableBlake3FetcherService:
         self._db.rate_limiter.consume(tenant)
         self._db.circuit_breaker.check(tenant)
 
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN")
             row = conn.execute(
                 """
                 SELECT id, tenant_id, idempotency_key, source_url, dataset_name,
@@ -383,12 +389,12 @@ class ResumableBlake3FetcherService:
                 (tenant, clean_id),
             ).fetchone()
 
-        if row is None:
-            raise ResourceNotFoundError(
-                f"Fetch '{clean_id}' not found for tenant '{tenant}'."
-            )
+            if row is None:
+                raise ResourceNotFoundError(
+                    f"Fetch '{clean_id}' not found for tenant '{tenant}'."
+                )
 
-        checkpoints = self._fetch_checkpoints(tenant, clean_id)
+            checkpoints = self._fetch_checkpoints(tenant, clean_id, connection=conn)
         self._db.circuit_breaker.record_success(tenant)
         return self._row_to_fetch(row, checkpoints=checkpoints)
 

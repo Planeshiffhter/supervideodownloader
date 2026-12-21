@@ -586,3 +586,83 @@ def test_full_artifact_verification_is_required_for_completion(tmp_path):
         service.verify_artifact(
             **args, expected_version=covered["version"], artifact=BytesIO(contents)
         )
+
+
+def test_create_fetch_rolls_back_and_retries_once(tmp_path):
+    db, svc = _make_service(tmp_path)
+    args = dict(
+        tenant_id="tenant-create",
+        actor_id="worker",
+        source_url=VALID_URL,
+        dataset_name="create-transaction",
+        total_bytes=4,
+        expected_blake2b_256=VALID_DIGEST,
+        idempotency_key="create-once",
+    )
+    with db.connect() as conn:
+        conn.execute("""
+            CREATE TRIGGER fail_create_outbox BEFORE INSERT ON svd_b9_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT, 'forced create outbox failure'); END
+        """)
+    with pytest.raises(sqlite3.IntegrityError, match="forced create outbox failure"):
+        svc.create_fetch(**args)
+    assert svc.list_fetches(tenant_id=args["tenant_id"]) == []
+    usage_sql = (
+        "SELECT COUNT(*) FROM svd_b9_usage_ledger WHERE operation = 'create_fetch'"
+    )
+    with db.connect() as conn:
+        assert conn.execute(usage_sql).fetchone()[0] == 0
+        conn.execute("DROP TRIGGER fail_create_outbox")
+    created = svc.create_fetch(**args)
+    assert created[0] == 201
+    assert svc.create_fetch(**args) == created
+    assert [row["id"] for row in svc.list_fetches(tenant_id=args["tenant_id"])] == [
+        created[1]["id"]
+    ]
+    with db.connect() as conn:
+        assert conn.execute(usage_sql).fetchone()[0] == 1
+        assert (
+            conn.execute("SELECT COUNT(*) FROM svd_b9_cloudevents_outbox").fetchone()[0]
+            == 1
+        )
+
+
+def test_get_fetch_reads_state_and_checkpoints_from_one_snapshot(tmp_path, monkeypatch):
+    _, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "tenant-snapshot", "actor_id": "worker"}
+    _, created = svc.create_fetch(
+        **identity,
+        source_url=VALID_URL,
+        dataset_name="snapshot",
+        total_bytes=4,
+        chunk_size_bytes=4,
+        expected_blake2b_256=VALID_DIGEST,
+    )
+    original = svc._fetch_checkpoints
+
+    writer_called = False
+
+    def concurrent_checkpoint(tenant_id, fetch_id, *, connection=None):
+        nonlocal writer_called
+        if not writer_called:
+            writer_called = True
+            svc.checkpoint_chunk(
+                **identity,
+                fetch_id=fetch_id,
+                chunk_index=0,
+                byte_offset=0,
+                chunk_bytes=b"data",
+            )
+        return original(tenant_id, fetch_id, connection=connection)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(svc, "_fetch_checkpoints", concurrent_checkpoint)
+        snapshot = svc.get_fetch(
+            tenant_id=identity["tenant_id"], fetch_id=created["id"]
+        )
+    assert snapshot["version"] == 1
+    assert snapshot["bytes_verified"] == 0
+    assert snapshot["checkpoints"] == []
+    latest = svc.get_fetch(tenant_id=identity["tenant_id"], fetch_id=created["id"])
+    assert latest["version"] == 2
+    assert len(latest["checkpoints"]) == 1
