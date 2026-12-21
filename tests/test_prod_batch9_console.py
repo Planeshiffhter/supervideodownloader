@@ -19,3 +19,5 @@ async def test_batch9_console_is_mounted_with_private_browser_headers(tmp_path):
         assert "Idempotency-Key" in page
         assert 'type="password"' in page
         assert "createF01Button" in page
+        assert 'id="f01Queued"' in page
+        assert 'id="cancelF01Button" disabled' in page

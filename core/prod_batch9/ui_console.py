@@ -154,6 +154,11 @@ _CONSOLE_HTML = """<!DOCTYPE html>
       <input id="f01Streams" type="number" placeholder="Streams" value="8" />
       <button id="createF01Button" onclick="createF01()">Queue QUIC transfer</button>
     </div>
+    <div class="form-grid">
+      <label for="f01Queued">Queued transfer</label>
+      <select id="f01Queued" aria-label="Queued transfer"><option value="">Select a queued transfer</option></select>
+      <button id="cancelF01Button" disabled onclick="cancelF01()">Cancel selected transfer</button>
+    </div>
     <pre id="out-f01">[]</pre>
   </section>
 
@@ -200,8 +205,43 @@ _CONSOLE_HTML = """<!DOCTYPE html>
   <script>
     let activeTab = "f01";
     let pendingF01 = null;
-    document.getElementById("authToken").addEventListener("input", () => { pendingF01 = null; });
-    document.getElementById("authMode").addEventListener("change", () => { pendingF01 = null; });
+    let authVersion = 0;
+    let f01ListVersion = 0;
+    let f01Cancelling = false;
+    const f01Queued = document.getElementById("f01Queued");
+    const cancelF01Button = document.getElementById("cancelF01Button");
+
+    function syncCancelF01Button() {
+      cancelF01Button.disabled = f01Cancelling || !f01Queued.value;
+    }
+
+    function renderF01Queue(items) {
+      const selected = f01Queued.value;
+      f01Queued.replaceChildren(new Option("Select a queued transfer", ""));
+      for (const item of items) {
+        if (item.status === "queued" && /^f01_tx_[0-9a-f]{16}$/.test(item.id) &&
+            Number.isSafeInteger(item.version) && item.version > 0) {
+          const option = new Option(item.id, item.id);
+          option.dataset.version = String(item.version);
+          f01Queued.add(option);
+        }
+      }
+      if ([...f01Queued.options].some((option) => option.value === selected)) {
+        f01Queued.value = selected;
+      }
+      syncCancelF01Button();
+    }
+
+    function resetCredentials() {
+      authVersion++;
+      pendingF01 = null;
+      renderF01Queue([]);
+      document.getElementById("out-f01").textContent = "[]";
+    }
+
+    f01Queued.addEventListener("change", syncCancelF01Button);
+    document.getElementById("authToken").addEventListener("input", resetCredentials);
+    document.getElementById("authMode").addEventListener("change", resetCredentials);
 
     const ENDPOINTS = {
       f01: "/api/v2/supervideodownloader/multi-stream-http-3-quic-accelerator/transfers",
@@ -268,9 +308,45 @@ _CONSOLE_HTML = """<!DOCTYPE html>
     }
 
     async function refreshActiveTab() {
-      const data = await apiCall(ENDPOINTS[activeTab], { method: "GET" });
+      const tab = activeTab;
+      const credentials = authVersion;
+      const listVersion = tab === "f01" ? ++f01ListVersion : null;
+      const data = await apiCall(ENDPOINTS[tab], { method: "GET" });
+      if (credentials !== authVersion || tab !== activeTab) return;
+      if (tab === "f01" && listVersion !== f01ListVersion) return;
       if (data) {
-        document.getElementById("out-" + activeTab).textContent = JSON.stringify(data, null, 2);
+        document.getElementById("out-" + tab).textContent = JSON.stringify(data, null, 2);
+      } else if (tab === "f01") {
+        document.getElementById("out-f01").textContent = "[]";
+      }
+      if (tab === "f01") renderF01Queue(Array.isArray(data?.items) ? data.items : []);
+    }
+
+    async function cancelF01() {
+      if (cancelF01Button.disabled) return;
+      const option = f01Queued.selectedOptions[0];
+      const id = option.value;
+      const expected_version = Number(option.dataset.version);
+      const credentials = authVersion;
+      f01Cancelling = true;
+      syncCancelF01Button();
+      const path = ENDPOINTS.f01.slice(0, -"/transfers".length) + "/" + encodeURIComponent(id) + "/cancel";
+      try {
+        const result = await apiCall(path, {
+          method: "POST",
+          body: JSON.stringify({ expected_version })
+        });
+        if (credentials !== authVersion || activeTab !== "f01") return;
+        await refreshActiveTab();
+        if (credentials !== authVersion || activeTab !== "f01") return;
+        if (result?.status === "cancelled") {
+          setStatus("success", "Transfer cancelled: " + id);
+        } else {
+          setStatus("error", "Cancellation not confirmed. Check the refreshed status before retrying.");
+        }
+      } finally {
+        f01Cancelling = false;
+        syncCancelF01Button();
       }
     }
 
