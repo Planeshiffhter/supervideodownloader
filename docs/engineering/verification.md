@@ -209,3 +209,18 @@ The Windows worker flushes file contents but does not flush directory
 entries. These fault-injection tests are not a power-loss drill. Verify
 the deployment filesystem and database behavior before making durability
 guarantees.
+
+### Verify an F02 artifact before counting the job complete
+
+An F02 checkpoint reports the ranges recorded for a job. After all ranges
+are checkpointed, the job is `verifying`, not `completed`. The internal
+F02 service takes the tenant, job version, and a binary stream opened by
+the trusted caller from its private artifact storage. It reads the entire
+stream and records completion only if the size and expected BLAKE2b-256
+digest match. Do not expose this operation as an arbitrary local-path API.
+For records written before this change, a legacy `completed` state without
+`verified_artifact_blake2b_256` is not proof; revalidate before release.
+
+This verifies the existing BLAKE2b-256 contract. It does not implement the
+planned BLAKE3 transport, durable network range resume, or quarantine
+release policy.
