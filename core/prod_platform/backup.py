@@ -24,5 +24,11 @@ def backup_database(source: Path, destination: Path) -> None:
             live.backup(copy)
             if copy.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise sqlite3.DatabaseError("Backup database integrity check failed.")
+            if copy.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise sqlite3.DatabaseError(
+                    "Backup database contains invalid references."
+                )
+        with snapshot.open("r+b") as file:
+            os.fsync(file.fileno())
         # Unlike rename on POSIX, link atomically fails if a competing file appears.
         os.link(snapshot, destination)

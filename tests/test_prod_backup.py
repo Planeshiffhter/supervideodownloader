@@ -100,3 +100,21 @@ async def test_recovery_starts_application_and_preserves_tenant_credentials(tmp_
             assert auth.lookup_api_key(revoked) is None
         with closing(sqlite3.connect(recovered)) as db:
             assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_backup_rejects_invalid_references_without_publishing(tmp_path):
+    source = tmp_path / "source.db"
+    output = tmp_path / "backup.db"
+    with closing(sqlite3.connect(source)) as database, database:
+        database.execute("CREATE TABLE parents (id INTEGER PRIMARY KEY)")
+        database.execute(
+            "CREATE TABLE children (parent_id INTEGER REFERENCES parents(id))"
+        )
+        # Model an existing database which was written without FK enforcement.
+        database.execute("INSERT INTO children VALUES (7)")
+    result = run_backup(source, output)
+    assert result.returncode != 0
+    assert "invalid references" in result.stderr
+    assert not output.exists()
+    with closing(sqlite3.connect(source)) as database:
+        assert database.execute("SELECT parent_id FROM children").fetchone() == (7,)

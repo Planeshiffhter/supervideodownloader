@@ -76,8 +76,9 @@ Part of #2 (R13-FXX, R13-FYY)
 Run `python -m core.prod_platform backup --database PATH --output PRIVATE_SNAPSHOT`
 on a filesystem that supports hard links, with the output in a restricted
 directory. Use a new output filename. The command takes a consistent SQLite
-snapshot (including committed WAL changes), checks its integrity, and never
-overwrites an existing file. A snapshot contains production data: handle it
+snapshot (including committed WAL changes), checks structural integrity and
+foreign-key references, and never overwrites an existing file. A failed check
+leaves the source untouched and does not publish a backup. A snapshot contains production data: handle it
 under the same access and retention rules as the source database.
 
 To rehearse recovery, copy the snapshot to a separate, restricted staging
@@ -133,7 +134,9 @@ uv run --no-sync python -m core.prod_batch9.f01_worker \
 ```
 
 The host needs curl 8.4+ with HTTP/2 support and trusted certificates for the
-approved origin. The job URL must match the operator-approved URL exactly.
+approved origin. The job URL must match the operator-approved URL exactly. Use a
+credential-free HTTPS URL without a query string or fragment. An origin
+mismatch is rejected before the worker claims the job.
 The one-job operator worker accepts up to 256 MiB per transfer. Larger
 requests are rejected before queueing, and any older oversized jobs
 are rejected by the local worker before they are claimed.
