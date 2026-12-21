@@ -16,6 +16,9 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     migrate = commands.add_parser("migrate", help="Apply the production SQLite schema")
     migrate.add_argument("--database", required=True, type=Path)
+    backup = commands.add_parser("backup", help="Create a verified SQLite snapshot")
+    backup.add_argument("--database", required=True, type=Path)
+    backup.add_argument("--output", required=True, type=Path)
     serve = commands.add_parser(
         "serve", help="Start the loopback production health service"
     )
@@ -34,9 +37,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        report = apply_all_migrations(args.database)
+        if args.command == "backup":
+            from core.prod_platform.backup import backup_database
+
+            backup_database(args.database, args.output)
+            report = {"database": str(args.database), "backup": str(args.output)}
+        else:
+            report = apply_all_migrations(args.database)
     except (OSError, sqlite3.Error) as error:
-        print(f"Production migration failed: {error}", file=sys.stderr)
+        operation = "migration" if args.command == "migrate" else "backup"
+        print(f"Production {operation} failed: {error}", file=sys.stderr)
         return 1
 
     print(json.dumps(report, sort_keys=True))

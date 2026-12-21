@@ -70,3 +70,16 @@ Never write `Closes #1`, `Fixes #1`, `Resolves #1`, `Closes #2`, `Fixes #2`, or 
 Part of #1 (R13-FXX)
 Part of #2 (R13-FXX, R13-FYY)
 ```
+
+### SQLite snapshot before rollout
+
+Run `python -m core.prod_platform backup --database PATH --output PRIVATE_SNAPSHOT`
+on a filesystem that supports hard links, with the output in a restricted
+directory. Use a new output filename. The command takes a consistent SQLite
+snapshot (including committed WAL changes), checks its integrity, and never
+overwrites an existing file. A snapshot contains production data: handle it
+under the same access and retention rules as the source database.
+
+To rehearse recovery, copy the snapshot to a separate, restricted staging
+location and run the migration and startup commands against that copy. Never
+overwrite a database that a live process has open.
