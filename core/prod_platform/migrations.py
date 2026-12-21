@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -19,16 +20,13 @@ def apply_all_migrations(db_path: str | Path) -> dict[str, Any]:
     target = Path(db_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     files = list_migration_files()
-    applied: list[str] = []
+    scripts = [sql_file.read_text(encoding="utf-8") for sql_file in files]
 
-    with sqlite3.connect(str(target), timeout=30.0) as conn:
+    with closing(sqlite3.connect(str(target), timeout=30.0)) as conn, conn:
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA journal_mode = WAL;")
-        for sql_file in files:
-            ddl = sql_file.read_text(encoding="utf-8")
-            conn.executescript(ddl)
-            applied.append(sql_file.name)
-        conn.commit()
+        # executescript would otherwise commit each statement before a later failure.
+        conn.executescript("\n".join(["BEGIN IMMEDIATE;", *scripts, "COMMIT;"]))
         tables = [
             row[0]
             for row in conn.execute(
@@ -38,8 +36,8 @@ def apply_all_migrations(db_path: str | Path) -> dict[str, Any]:
 
     return {
         "db_path": str(target),
-        "migrations_applied": applied,
-        "migration_count": len(applied),
+        "migrations_applied": [sql_file.name for sql_file in files],
+        "migration_count": len(files),
         "table_count": len(tables),
         "tables": tables,
     }
