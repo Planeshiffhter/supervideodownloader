@@ -26,7 +26,7 @@ EVENT_TYPE = "com.aether.r13.multi_stream_http_3_quic_accelerator.v1"
 EVENT_SOURCE = "/supervideodownloader/r13-f01/multi-stream-http-3-quic-accelerator"
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
-    "queued": {"negotiating_h3", "fallback_h2", "degraded"},
+    "queued": {"negotiating_h3", "fallback_h2", "degraded", "cancelled"},
     "negotiating_h3": {"streaming", "fallback_h2", "degraded"},
     "streaming": {"verified", "fallback_h2", "degraded"},
     "fallback_h2": {"verified", "degraded"},

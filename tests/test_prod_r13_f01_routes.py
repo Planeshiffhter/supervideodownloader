@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import closing
 from pathlib import Path
 
 from aiohttp import web
@@ -14,6 +15,7 @@ from app.services.prod_auth_guard import (
 )
 from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorService
 from core.prod_batch9.f01_transfer_routes import (
+    TRANSFER_CANCEL_PATH,
     TRANSFER_COLLECTION_PATH,
     TRANSFER_EVENTS_PATH,
     TRANSFER_LIST_PATH,
@@ -227,3 +229,90 @@ async def test_console_collection_queues_and_lists_only_owned_summaries(tmp_path
             assert (await other.json())["items"] == []
     finally:
         auth.close()
+
+
+async def test_operator_cancels_queued_job_and_reconnects(tmp_path):
+    secrets = ValidatedSecrets(signing_secret="s" * 32, encryption_key="e" * 32)
+    database = tmp_path / "queue.db"
+    with closing(SqliteAuthRepository(database)) as auth:
+        operator = auth.issue_api_key(
+            tenant_id="owner", actor_id="a", roles=["operator"]
+        )[1]
+        viewer = auth.issue_api_key(tenant_id="owner", actor_id="v", roles=["viewer"])[
+            1
+        ]
+        foreign = auth.issue_api_key(
+            tenant_id="foreign", actor_id="f", roles=["operator"]
+        )[1]
+        service = MultiStreamQuicAcceleratorService(
+            Batch9SqliteDatabase(
+                database, signing_secret="s" * 32, encryption_key="e" * 32
+            )
+        )
+        guard = ProdAuthGuard(auth, secrets)
+        app = web.Application()
+        mount_transfer_routes(app, guard, service)
+        headers = {"X-API-Key": operator, "Idempotency-Key": "test-cancel"}
+        async with TestClient(TestServer(app)) as client:
+            queued = await client.post(
+                TRANSFER_LIST_PATH,
+                headers=headers,
+                json={"target_url": "https://example.com/archive", "total_bytes": 16},
+            )
+            assert queued.status == 201
+            transfer_id = (await queued.json())["id"]
+            cancel = TRANSFER_CANCEL_PATH.format(transfer_id=transfer_id)
+            payload = {"expected_version": 1}
+            denied = await client.post(
+                cancel, json=payload, headers={"X-API-Key": viewer}
+            )
+            assert denied.status == 403
+            invisible = await client.post(
+                cancel, json=payload, headers={"X-API-Key": foreign}
+            )
+            assert invisible.status == 404
+            stale = await client.post(
+                cancel, json={"expected_version": 2}, headers=headers
+            )
+            assert stale.status == 409
+            assert (await stale.json())["code"] == "OPTIMISTIC_LOCK_CONFLICT"
+            result = await client.post(cancel, json=payload, headers=headers)
+            assert result.status == 200
+            terminal = await result.json()
+            assert (terminal["status"], terminal["version"]) == ("cancelled", 2)
+            assert (
+                await client.post(cancel, json=payload, headers=headers)
+            ).status == 409
+            assert (
+                await client.post(cancel, json={"expected_version": 2}, headers=headers)
+            ).status == 409
+        restarted = web.Application()
+        mount_transfer_routes(restarted, guard, service)
+        async with TestClient(TestServer(restarted)) as client:
+            events = TRANSFER_EVENTS_PATH.format(transfer_id=transfer_id)
+            async with await client.get(events, headers=headers) as response:
+                assert response.status == 200
+                data = (await response.text()).splitlines()
+                assert len(data) == 3
+                assert json.loads(data[1].removeprefix("data: ")) == terminal
+
+            _, claimed = service.create_transfer(
+                tenant_id="owner",
+                actor_id="a",
+                target_url="https://example.com/other",
+                total_bytes=16,
+            )
+            service.transition_transfer(
+                tenant_id="owner",
+                actor_id="worker",
+                transfer_id=claimed["id"],
+                expected_version=1,
+                target_status="negotiating_h3",
+            )
+            active = await client.post(
+                TRANSFER_CANCEL_PATH.format(transfer_id=claimed["id"]),
+                json={"expected_version": 2},
+                headers=headers,
+            )
+            assert active.status == 409
+            assert (await active.json())["code"] == "INVALID_STATE_TRANSITION"

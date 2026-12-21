@@ -12,6 +12,7 @@ from core.prod_batch9.f01_multi_stream_quic import MultiStreamQuicAcceleratorSer
 from core.prod_batch9.repositories import (
     CircuitOpenError,
     DomainValidationError,
+    OptimisticLockError,
     RateLimitExceededError,
     ResourceNotFoundError,
 )
@@ -22,6 +23,7 @@ TRANSFER_COLLECTION_PATH = (
 TRANSFER_LIST_PATH = TRANSFER_COLLECTION_PATH + "/transfers"
 TRANSFER_STATUS_PATH = TRANSFER_COLLECTION_PATH + "/{transfer_id}"
 TRANSFER_EVENTS_PATH = TRANSFER_STATUS_PATH + "/events"
+TRANSFER_CANCEL_PATH = TRANSFER_STATUS_PATH + "/cancel"
 
 
 def _public_status(transfer: dict[str, Any]) -> dict[str, Any]:
@@ -107,7 +109,7 @@ def mount_transfer_status(
                         timeout=2,
                     )
                     previous = transfer["version"]
-                if transfer["status"] == "completed":
+                if transfer["status"] in {"completed", "cancelled"}:
                     break
         except (
             AuthGuardError,
@@ -227,6 +229,46 @@ def mount_transfer_routes(
         )
         return result
 
+    async def cancel_transfer(request: web.Request) -> web.Response:
+        try:
+            principal = guard.authenticate_request(request, required_role="operator")
+            if request.content_type != "application/json":
+                return no_store_json({"code": "JSON_REQUIRED"}, status=415)
+            try:
+                payload = await request.json()
+            except (json.JSONDecodeError, UnicodeError, LookupError):
+                return no_store_json({"code": "INVALID_JSON"}, status=400)
+            if (
+                not isinstance(payload, dict)
+                or payload.keys() != {"expected_version"}
+                or type(payload["expected_version"]) is not int
+                or not 1 <= payload["expected_version"] <= 2**63 - 1
+            ):
+                return no_store_json({"code": "INVALID_PAYLOAD"}, status=400)
+            transfer = await asyncio.to_thread(
+                service.transition_transfer,
+                tenant_id=principal.tenant_id,
+                actor_id=principal.actor_id,
+                transfer_id=request.match_info["transfer_id"],
+                expected_version=payload["expected_version"],
+                target_status="cancelled",
+            )
+        except AuthGuardError as error:
+            response = error.to_response()
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        except ResourceNotFoundError:
+            return no_store_json({"code": "TRANSFER_NOT_FOUND"}, status=404)
+        except (OptimisticLockError, DomainValidationError) as error:
+            return no_store_json({"code": error.code}, status=409)
+        except (CircuitOpenError, RateLimitExceededError) as error:
+            status = 503 if isinstance(error, CircuitOpenError) else 429
+            response = no_store_json({"code": error.code}, status=status)
+            response.headers["Retry-After"] = str(error.retry_after_seconds)
+            return response
+        return no_store_json(_public_status(transfer))
+
+    app.router.add_post(TRANSFER_CANCEL_PATH, cancel_transfer)
     app.router.add_get(TRANSFER_LIST_PATH, list_transfers)
     app.router.add_post(TRANSFER_LIST_PATH, queue_transfer)
     mount_transfer_status(app, guard, service)
