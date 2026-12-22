@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import secrets
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -20,7 +22,7 @@ CLOUDEVENT_TYPE = "com.aether.r13.edge_caching_streaming_latency_optimization.v1
 
 
 class EdgeCacheStreamingService:
-    """Live SQLite service for R13-F21 edge caching, singleflight coalescing, and P95 benchmarks."""
+    """Advisory cache metadata simulator; never stores or serves artifact payloads."""
 
     def __init__(self, db: Batch13SqliteDatabase) -> None:
         self.db = db
@@ -36,6 +38,10 @@ class EdgeCacheStreamingService:
             "optimized_p95_ms": float(row["optimized_p95_ms"]),
             "reduction_pct": float(row["reduction_pct"]),
             "sla_met": bool(row["sla_met"]),
+            "measurement_source": "caller_reported",
+            "release_authoritative": False,
+            "transport_verified": False,
+            "cache_storage": "metadata_only",
             "singleflight_coalesced": int(row["singleflight_coalesced"]),
             "lru_max_bytes": int(row["lru_max_bytes"]),
             "ttl_seconds": int(row["ttl_seconds"]),
@@ -63,7 +69,7 @@ class EdgeCacheStreamingService:
 
     def list_benchmarks(self, tenant_id: str) -> list[dict[str, Any]]:
         self.db.enforce_guards(tenant_id)
-        with self.db.connect() as conn:
+        with self.db.use_connection() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_perf_benchmark_runs_f21
@@ -76,26 +82,33 @@ class EdgeCacheStreamingService:
 
     def get_benchmark(self, tenant_id: str, benchmark_id: str) -> dict[str, Any]:
         self.db.enforce_guards(tenant_id)
-        with self.db.connect() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM supervideodownloader_perf_benchmark_runs_f21
-                WHERE tenant_id = ? AND benchmark_id = ?
-                """,
-                (tenant_id, benchmark_id),
-            ).fetchone()
-            if row is None:
-                raise ResourceNotFoundError(
-                    f"Benchmark '{benchmark_id}' not found for tenant '{tenant_id}'."
-                )
-            entries = conn.execute(
-                """
-                SELECT * FROM supervideodownloader_edge_cache_entries_f21
-                WHERE tenant_id = ? AND benchmark_id = ?
-                ORDER BY last_accessed_at DESC
-                """,
-                (tenant_id, benchmark_id),
-            ).fetchall()
+        with self.db.use_connection() as conn:
+            conn.execute("BEGIN")
+            return self._get_benchmark(conn, tenant_id, benchmark_id)
+
+    def _get_benchmark(
+        self, conn: sqlite3.Connection, tenant_id: str, benchmark_id: str
+    ) -> dict[str, Any]:
+        row = conn.execute(
+            """
+            SELECT * FROM supervideodownloader_perf_benchmark_runs_f21
+            WHERE tenant_id = ? AND benchmark_id = ?
+            """,
+            (tenant_id, benchmark_id),
+        ).fetchone()
+        if row is None:
+            raise ResourceNotFoundError(
+                f"Benchmark '{benchmark_id}' not found for tenant '{tenant_id}'."
+            )
+        entries = conn.execute(
+            """
+            SELECT * FROM supervideodownloader_edge_cache_entries_f21
+            WHERE tenant_id = ? AND benchmark_id = ?
+              AND julianday(expires_at) > julianday(?)
+            ORDER BY last_accessed_at DESC, entry_id
+            """,
+            (tenant_id, benchmark_id, utc_now_iso()),
+        ).fetchall()
         result = self._row_to_benchmark(row)
         result["entries"] = [self._row_to_entry(e) for e in entries]
         result["total_cached_bytes"] = sum(int(e["content_bytes"]) for e in entries)
@@ -114,44 +127,63 @@ class EdgeCacheStreamingService:
         idempotency_key: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
         self.db.enforce_guards(tenant_id)
-        ns = cache_namespace.strip()
+        ns = cache_namespace.strip() if isinstance(cache_namespace, str) else ""
         if not ns:
             raise DomainValidationError("cache_namespace must be a non-empty string.")
-        if baseline_p95_ms <= 0 or optimized_p95_ms < 0:
+        if (
+            any(
+                type(v) not in (float, int)
+                or not 0 <= v <= 1e12
+                or not math.isfinite(v)
+                for v in (baseline_p95_ms, optimized_p95_ms)
+            )
+            or baseline_p95_ms <= 0
+        ):
             raise DomainValidationError(
                 "baseline_p95_ms must be > 0 and optimized_p95_ms must be >= 0."
             )
-        if lru_max_bytes < 1024:
+        if type(lru_max_bytes) is not int or not 1024 <= lru_max_bytes <= 2**40:
             raise DomainValidationError("lru_max_bytes must be >= 1024.")
-        if ttl_seconds < 1 or ttl_seconds > 86_400:
+        if type(ttl_seconds) is not int or not 1 <= ttl_seconds <= 86_400:
             raise DomainValidationError("ttl_seconds must be between 1 and 86400.")
 
         payload_fp = {
+            "actor_id": actor_id,
             "cache_namespace": ns,
             "baseline_p95_ms": baseline_p95_ms,
             "optimized_p95_ms": optimized_p95_ms,
             "lru_max_bytes": lru_max_bytes,
             "ttl_seconds": ttl_seconds,
         }
-        cached = self.db.check_idempotency(
-            tenant_id=tenant_id,
-            feature_code=FEATURE_CODE,
-            idempotency_key=idempotency_key,
-            request_payload=payload_fp,
-        )
-        if cached is not None:
-            return cached
+        with self.db.transaction() as conn:
+            cached = self.db.check_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                feature_code=FEATURE_CODE,
+                idempotency_key=idempotency_key,
+                request_payload=payload_fp,
+            )
+            if cached is not None:
+                code, doc = cached
+                doc.update(
+                    measurement_source="caller_reported",
+                    release_authoritative=False,
+                    transport_verified=False,
+                    cache_storage="metadata_only",
+                )
+                return code, doc
 
-        reduction_pct = round(
-            max(0.0, ((baseline_p95_ms - optimized_p95_ms) / baseline_p95_ms) * 100.0),
-            2,
-        )
-        sla_met = 1 if reduction_pct >= 40.0 else 0
-        benchmark_id = f"bmk_{secrets.token_hex(10)}"
-        now = utc_now_iso()
+            reduction = (
+                0.0
+                if optimized_p95_ms >= baseline_p95_ms
+                else 1.0 - optimized_p95_ms / baseline_p95_ms
+            )
+            reduction_pct = round(reduction * 100.0, 2)
+            sla_met = int(optimized_p95_ms <= baseline_p95_ms * 0.6)
+            benchmark_id = f"bmk_{secrets.token_hex(10)}"
+            now = utc_now_iso()
 
-        try:
-            with self.db.connect() as conn:
+            try:
                 conn.execute(
                     """
                     INSERT INTO supervideodownloader_perf_benchmark_runs_f21 (
@@ -176,48 +208,54 @@ class EdgeCacheStreamingService:
                         now,
                     ),
                 )
-        except Exception as exc:
-            if "UNIQUE constraint failed" in str(exc):
-                raise DomainValidationError(
-                    f"cache_namespace '{ns}' already exists for tenant '{tenant_id}'.",
-                    code="DUPLICATE_NAMESPACE",
-                ) from exc
-            raise
+            except sqlite3.IntegrityError as exc:
+                if "UNIQUE constraint failed" in str(exc):
+                    raise DomainValidationError(
+                        f"cache_namespace '{ns}' already exists for tenant '{tenant_id}'.",
+                        code="DUPLICATE_NAMESPACE",
+                    ) from exc
+                raise
 
-        self.db.append_usage_ledger(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            operation="create_benchmark",
-            resource_id=benchmark_id,
-            units=1.0,
-            metadata={"reduction_pct": reduction_pct, "sla_met": bool(sla_met)},
-        )
-        event = self.db.emit_cloudevent(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            event_type=CLOUDEVENT_TYPE,
-            subject=benchmark_id,
-            data={
-                "action": "benchmark.created",
-                "benchmark_id": benchmark_id,
-                "cache_namespace": ns,
-                "reduction_pct": reduction_pct,
-                "sla_met": bool(sla_met),
-            },
-        )
-        doc = self.get_benchmark(tenant_id, benchmark_id)
-        doc["cloudevent"] = event
-        self.db.save_idempotency(
-            tenant_id=tenant_id,
-            feature_code=FEATURE_CODE,
-            idempotency_key=idempotency_key,
-            request_payload=payload_fp,
-            status_code=201,
-            response_payload=doc,
-        )
-        return 201, doc
+            self.db.append_usage_ledger(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=FEATURE_CODE,
+                operation="create_benchmark",
+                resource_id=benchmark_id,
+                units=1.0,
+                metadata={"reduction_pct": reduction_pct, "sla_met": bool(sla_met)},
+            )
+            event = self.db.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=FEATURE_CODE,
+                event_type=CLOUDEVENT_TYPE,
+                subject=benchmark_id,
+                data={
+                    "action": "benchmark.created",
+                    "benchmark_id": benchmark_id,
+                    "cache_namespace": ns,
+                    "reduction_pct": reduction_pct,
+                    "sla_met": bool(sla_met),
+                    "measurement_source": "caller_reported",
+                    "release_authoritative": False,
+                    "transport_verified": False,
+                },
+            )
+            doc = self._get_benchmark(conn, tenant_id, benchmark_id)
+            doc["cloudevent"] = event
+            self.db.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                feature_code=FEATURE_CODE,
+                idempotency_key=idempotency_key,
+                request_payload=payload_fp,
+                status_code=201,
+                response_payload=doc,
+            )
+            return 201, doc
 
     def put_or_coalesce_entry(
         self,
@@ -230,23 +268,29 @@ class EdgeCacheStreamingService:
         concurrent_waiters: int = 1,
         expected_version: int,
     ) -> dict[str, Any]:
-        """Singleflight-coalesce a cache entry with adaptive LRU byte-budget eviction."""
+        """Simulate cache accounting for caller-provided fixture bytes; never serve content."""
         self.db.enforce_guards(tenant_id)
-        key = cache_key.strip()
+        key = cache_key.strip() if isinstance(cache_key, str) else ""
         if not key:
             raise DomainValidationError("cache_key must be a non-empty string.")
-        if concurrent_waiters < 1 or concurrent_waiters > 10_000:
+        if type(concurrent_waiters) is not int or not 1 <= concurrent_waiters <= 10_000:
             raise DomainValidationError(
                 "concurrent_waiters must be between 1 and 10000."
             )
 
+        if (
+            type(expected_version) is not int
+            or expected_version < 1
+            or not isinstance(payload_bytes, bytes)
+        ):
+            raise DomainValidationError("Invalid version or payload bytes.")
         etag = sha256_hex(payload_bytes)
         size = len(payload_bytes)
-        now_dt = datetime.now(UTC)
-        now = now_dt.isoformat().replace("+00:00", "Z")
         coalesced_delta = max(0, concurrent_waiters - 1)
 
-        with self.db.connect() as conn:
+        with self.db.transaction() as conn:
+            now_dt = datetime.now(UTC)
+            now = now_dt.isoformat().replace("+00:00", "Z")
             bm = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_perf_benchmark_runs_f21
@@ -264,6 +308,8 @@ class EdgeCacheStreamingService:
                     f"Benchmark version mismatch: expected {expected_version}, got {cur_ver}.",
                     current_version=cur_ver,
                 )
+            if bm["status"] != "active":
+                raise DomainValidationError("Benchmark is not active.")
             lru_max = int(bm["lru_max_bytes"])
             if size > lru_max:
                 raise DomainValidationError(
@@ -275,6 +321,11 @@ class EdgeCacheStreamingService:
                 .replace("+00:00", "Z")
             )
 
+            conn.execute(
+                """DELETE FROM supervideodownloader_edge_cache_entries_f21
+                WHERE tenant_id = ? AND benchmark_id = ? AND julianday(expires_at) <= julianday(?)""",
+                (tenant_id, benchmark_id, now),
+            )
             existing = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_edge_cache_entries_f21
@@ -284,6 +335,33 @@ class EdgeCacheStreamingService:
             ).fetchone()
             evicted_keys: list[str] = []
 
+            # Adaptive LRU eviction to keep total cached bytes <= lru_max_bytes
+            entries = conn.execute(
+                """
+                SELECT entry_id, cache_key, content_bytes
+                FROM supervideodownloader_edge_cache_entries_f21
+                WHERE tenant_id = ? AND benchmark_id = ? AND cache_key != ?
+                ORDER BY last_accessed_at ASC, entry_id
+                """,
+                (tenant_id, benchmark_id, key),
+            ).fetchall()
+            current_total = sum(int(e["content_bytes"]) for e in entries)
+            for old in entries:
+                if current_total + size <= lru_max:
+                    break
+                conn.execute(
+                    "DELETE FROM supervideodownloader_edge_cache_entries_f21 WHERE entry_id = ?",
+                    (old["entry_id"],),
+                )
+                current_total -= int(old["content_bytes"])
+                evicted_keys.append(old["cache_key"])
+
+            if existing is not None and existing["etag_sha256"] != etag:
+                conn.execute(
+                    "DELETE FROM supervideodownloader_edge_cache_entries_f21 WHERE entry_id = ?",
+                    (existing["entry_id"],),
+                )
+                existing = None
             if existing is not None:
                 conn.execute(
                     """
@@ -304,27 +382,6 @@ class EdgeCacheStreamingService:
                 )
                 entry_id = existing["entry_id"]
             else:
-                # Adaptive LRU eviction to keep total cached bytes <= lru_max_bytes
-                entries = conn.execute(
-                    """
-                    SELECT entry_id, cache_key, content_bytes
-                    FROM supervideodownloader_edge_cache_entries_f21
-                    WHERE tenant_id = ? AND benchmark_id = ?
-                    ORDER BY last_accessed_at ASC
-                    """,
-                    (tenant_id, benchmark_id),
-                ).fetchall()
-                current_total = sum(int(e["content_bytes"]) for e in entries)
-                for old in entries:
-                    if current_total + size <= lru_max:
-                        break
-                    conn.execute(
-                        "DELETE FROM supervideodownloader_edge_cache_entries_f21 WHERE entry_id = ?",
-                        (old["entry_id"],),
-                    )
-                    current_total -= int(old["content_bytes"])
-                    evicted_keys.append(old["cache_key"])
-
                 entry_id = f"ece_{secrets.token_hex(10)}"
                 conn.execute(
                     """
@@ -359,20 +416,26 @@ class EdgeCacheStreamingService:
                 (coalesced_delta, now, tenant_id, benchmark_id),
             )
 
-        self.db.append_usage_ledger(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            operation="coalesce_cache_entry",
-            resource_id=entry_id,
-            units=float(size),
-            unit_type="bytes",
-            metadata={"evicted_count": len(evicted_keys), "coalesced": coalesced_delta},
-        )
-        result = self.get_benchmark(tenant_id, benchmark_id)
-        result["evicted_keys"] = evicted_keys
-        result["last_entry_id"] = entry_id
-        return result
+            self.db.append_usage_ledger(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=FEATURE_CODE,
+                operation="coalesce_cache_entry",
+                resource_id=entry_id,
+                units=float(size),
+                unit_type="bytes",
+                metadata={
+                    "evicted_count": len(evicted_keys),
+                    "coalesced": coalesced_delta,
+                    "measurement_source": "caller_reported",
+                    "cache_storage": "metadata_only",
+                },
+            )
+            result = self._get_benchmark(conn, tenant_id, benchmark_id)
+            result["evicted_keys"] = evicted_keys
+            result["last_entry_id"] = entry_id
+            return result
 
     def delete_benchmark(
         self,
@@ -383,7 +446,9 @@ class EdgeCacheStreamingService:
         expected_version: int,
     ) -> dict[str, Any]:
         self.db.enforce_guards(tenant_id)
-        with self.db.connect() as conn:
+        if type(expected_version) is not int or expected_version < 1:
+            raise DomainValidationError("Invalid expected version.")
+        with self.db.transaction() as conn:
             row = conn.execute(
                 """
                 SELECT version FROM supervideodownloader_perf_benchmark_runs_f21
@@ -409,20 +474,22 @@ class EdgeCacheStreamingService:
                 (tenant_id, benchmark_id),
             )
 
-        self.db.append_usage_ledger(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            operation="delete_benchmark",
-            resource_id=benchmark_id,
-            units=1.0,
-        )
-        event = self.db.emit_cloudevent(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            event_type=CLOUDEVENT_TYPE,
-            subject=benchmark_id,
-            data={"action": "benchmark.deleted", "benchmark_id": benchmark_id},
-        )
-        return {"deleted": True, "benchmark_id": benchmark_id, "cloudevent": event}
+            self.db.append_usage_ledger(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=FEATURE_CODE,
+                operation="delete_benchmark",
+                resource_id=benchmark_id,
+                units=1.0,
+            )
+            event = self.db.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=FEATURE_CODE,
+                event_type=CLOUDEVENT_TYPE,
+                subject=benchmark_id,
+                data={"action": "benchmark.deleted", "benchmark_id": benchmark_id},
+            )
+            return {"deleted": True, "benchmark_id": benchmark_id, "cloudevent": event}
