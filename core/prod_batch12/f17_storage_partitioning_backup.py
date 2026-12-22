@@ -9,6 +9,7 @@ import hmac
 import secrets
 import sqlite3
 from typing import Any
+from contextlib import closing
 
 from core.prod_batch12.repositories import (
     Batch12SharedRepository,
@@ -36,6 +37,7 @@ MIN_SHARD_COUNT = 2
 MAX_SHARD_COUNT = 256
 MIN_RETENTION_DAYS = 7
 MAX_RETENTION_DAYS = 3650
+MAX_LOCAL_SNAPSHOT_BYTES = 8 * 1024 * 1024
 
 
 def _compute_shard_index(tenant_id: str, partition_key: str, shard_count: int) -> int:
@@ -49,8 +51,15 @@ def _decode_base64_payload(payload_b64: str, *, field_name: str) -> bytes:
             f"{field_name} must be a non-empty base64 string",
             code="INVALID_BASE64",
         )
+    if len(payload_b64) > 4 * ((MAX_LOCAL_SNAPSHOT_BYTES + 2) // 3):
+        raise DomainValidationError("Snapshot payload exceeds the local limit.")
     try:
-        return base64.b64decode(payload_b64, validate=True)
+        result = base64.b64decode(payload_b64, validate=True)
+        if not 0 < len(result) <= MAX_LOCAL_SNAPSHOT_BYTES:
+            raise DomainValidationError(
+                "Snapshot payload exceeds the local limit or is empty."
+            )
+        return result
     except (binascii.Error, ValueError) as exc:
         raise DomainValidationError(
             f"{field_name} is not valid base64",
@@ -240,35 +249,37 @@ class StoragePartitionBackupService:
             "retention_days": retention_days,
             "backup_endpoint": validated_endpoint,
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=tenant_id,
-            scope="f17.create_catalog",
-            idempotency_key=idempotency_key,
-            payload=idem_payload,
-        )
-        if hit is not None:
-            return hit.response
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f17.create_catalog",
+                idempotency_key=idempotency_key,
+                payload=idem_payload,
+            )
+            if hit is not None:
+                return hit.response
 
-        catalog_id = f"cat_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        status = "active"
-        version = 1
-        audit_checksum = self._catalog_audit_checksum(
-            catalog_id=catalog_id,
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            table_name=table_name,
-            shard_count=shard_count,
-            range_granularity=range_granularity,
-            retention_days=retention_days,
-            backup_endpoint=validated_endpoint,
-            status=status,
-            version=version,
-            updated_at=now,
-        )
+            catalog_id = f"cat_{secrets.token_hex(12)}"
+            now = utc_now_iso()
+            status = "active"
+            version = 1
+            audit_checksum = self._catalog_audit_checksum(
+                catalog_id=catalog_id,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                table_name=table_name,
+                shard_count=shard_count,
+                range_granularity=range_granularity,
+                retention_days=retention_days,
+                backup_endpoint=validated_endpoint,
+                status=status,
+                version=version,
+                updated_at=now,
+            )
 
-        try:
-            with self._db.connect() as conn:
+            try:
                 conn.execute(
                     """
                     INSERT INTO supervideodownloader_storage_partition_catalog_f17 (
@@ -294,57 +305,59 @@ class StoragePartitionBackupService:
                         now,
                     ),
                 )
-                conn.commit()
-        except sqlite3.IntegrityError as exc:
-            raise DomainValidationError(
-                f"Partition catalog for table '{table_name}' already exists for tenant '{tenant_id}'",
-                code="DUPLICATE_TABLE_NAME",
-            ) from exc
+            except sqlite3.IntegrityError as exc:
+                raise DomainValidationError(
+                    f"Partition catalog for table '{table_name}' already exists for tenant '{tenant_id}'",
+                    code="DUPLICATE_TABLE_NAME",
+                ) from exc
 
-        result = {
-            "id": catalog_id,
-            "tenant_id": tenant_id,
-            "table_name": table_name,
-            "shard_count": shard_count,
-            "range_granularity": range_granularity,
-            "retention_days": retention_days,
-            "backup_endpoint": validated_endpoint,
-            "status": status,
-            "version": version,
-            "audit_checksum": audit_checksum,
-            "created_at": now,
-            "updated_at": now,
-        }
+            result = {
+                "id": catalog_id,
+                "tenant_id": tenant_id,
+                "table_name": table_name,
+                "shard_count": shard_count,
+                "range_granularity": range_granularity,
+                "retention_days": retention_days,
+                "backup_endpoint": validated_endpoint,
+                "status": status,
+                "version": version,
+                "audit_checksum": audit_checksum,
+                "created_at": now,
+                "updated_at": now,
+            }
 
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=F17_FEATURE_CODE,
-            operation="create_catalog",
-            units=1.0,
-            metadata={"catalog_id": catalog_id, "table_name": table_name},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F17_EVENT_TYPE,
-            source=F17_EVENT_SOURCE,
-            subject=catalog_id,
-            data={"action": "catalog_created", "catalog": result},
-        )
-        self._shared.save_idempotency(
-            tenant_id=tenant_id,
-            scope="f17.create_catalog",
-            idempotency_key=idempotency_key,
-            payload=idem_payload,
-            response=result,
-            status_code=201,
-        )
-        self._circuit_breaker.record_success(tenant_id)
-        return result
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=F17_FEATURE_CODE,
+                operation="create_catalog",
+                units=1.0,
+                metadata={"catalog_id": catalog_id, "table_name": table_name},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F17_EVENT_TYPE,
+                source=F17_EVENT_SOURCE,
+                subject=catalog_id,
+                data={"action": "catalog_created", "catalog": result},
+            )
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f17.create_catalog",
+                idempotency_key=idempotency_key,
+                payload=idem_payload,
+                response=result,
+                status_code=201,
+            )
+            self._circuit_breaker.record_success(tenant_id)
+            return result
 
     def list_catalogs(self, tenant_id: str) -> list[dict[str, Any]]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_storage_partition_catalog_f17
@@ -359,7 +372,7 @@ class StoragePartitionBackupService:
     def get_catalog(self, tenant_id: str, catalog_id: str) -> dict[str, Any]:
         self._guard(tenant_id)
         _require_non_empty_str(catalog_id, field_name="catalog_id")
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_storage_partition_catalog_f17
@@ -389,7 +402,8 @@ class StoragePartitionBackupService:
         actor_id = _require_non_empty_str(actor_id, field_name="actor_id")
         _require_non_empty_str(catalog_id, field_name="catalog_id")
 
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_storage_partition_catalog_f17
@@ -474,43 +488,44 @@ class StoragePartitionBackupService:
                     f"Concurrent modification detected for catalog '{catalog_id}'",
                     current_version=int(latest["version"]) if latest else -1,
                 )
-            conn.commit()
             created_at = row["created_at"]
             table_name = row["table_name"]
             shard_count = int(row["shard_count"])
             range_granularity = row["range_granularity"]
 
-        result = {
-            "id": catalog_id,
-            "tenant_id": tenant_id,
-            "table_name": table_name,
-            "shard_count": shard_count,
-            "range_granularity": range_granularity,
-            "retention_days": new_retention,
-            "backup_endpoint": new_endpoint,
-            "status": new_status,
-            "version": new_version,
-            "audit_checksum": audit_checksum,
-            "created_at": created_at,
-            "updated_at": now,
-        }
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=F17_FEATURE_CODE,
-            operation="update_catalog",
-            units=1.0,
-            metadata={"catalog_id": catalog_id, "version": new_version},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F17_EVENT_TYPE,
-            source=F17_EVENT_SOURCE,
-            subject=catalog_id,
-            data={"action": "catalog_updated", "catalog": result},
-        )
-        self._circuit_breaker.record_success(tenant_id)
-        return result
+            result = {
+                "id": catalog_id,
+                "tenant_id": tenant_id,
+                "table_name": table_name,
+                "shard_count": shard_count,
+                "range_granularity": range_granularity,
+                "retention_days": new_retention,
+                "backup_endpoint": new_endpoint,
+                "status": new_status,
+                "version": new_version,
+                "audit_checksum": audit_checksum,
+                "created_at": created_at,
+                "updated_at": now,
+            }
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=F17_FEATURE_CODE,
+                operation="update_catalog",
+                units=1.0,
+                metadata={"catalog_id": catalog_id, "version": new_version},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F17_EVENT_TYPE,
+                source=F17_EVENT_SOURCE,
+                subject=catalog_id,
+                data={"action": "catalog_updated", "catalog": result},
+            )
+            self._circuit_breaker.record_success(tenant_id)
+            return result
 
     def delete_catalog(
         self,
@@ -524,7 +539,8 @@ class StoragePartitionBackupService:
         actor_id = _require_non_empty_str(actor_id, field_name="actor_id")
         _require_non_empty_str(catalog_id, field_name="catalog_id")
 
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT version, table_name FROM supervideodownloader_storage_partition_catalog_f17
@@ -541,6 +557,16 @@ class StoragePartitionBackupService:
                 raise OptimisticLockError(
                     f"Stale version for catalog '{catalog_id}': expected {expected_version}, got {current_version}",
                     current_version=current_version,
+                )
+            if conn.execute(
+                """SELECT 1 FROM svd_b12_f17_local_objects o
+                   JOIN svd_b12_f17_backup_snapshots s ON s.id=o.snapshot_id AND s.tenant_id=o.tenant_id
+                   WHERE s.catalog_id=? AND s.tenant_id=? LIMIT 1""",
+                (catalog_id, tenant_id),
+            ).fetchone():
+                raise DomainValidationError(
+                    "Local backup objects require a separate retention workflow.",
+                    code="BACKUP_HELD",
                 )
             snap_count_row = conn.execute(
                 """
@@ -570,37 +596,38 @@ class StoragePartitionBackupService:
                     f"Concurrent modification detected for catalog '{catalog_id}'",
                     current_version=int(latest["version"]) if latest else -1,
                 )
-            conn.commit()
             table_name = row["table_name"]
 
-        result = {
-            "deleted": True,
-            "id": catalog_id,
-            "tenant_id": tenant_id,
-            "table_name": table_name,
-            "version": expected_version,
-            "deleted_snapshots": deleted_snapshots,
-        }
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=F17_FEATURE_CODE,
-            operation="delete_catalog",
-            units=1.0,
-            metadata={
-                "catalog_id": catalog_id,
+            result = {
+                "deleted": True,
+                "id": catalog_id,
+                "tenant_id": tenant_id,
+                "table_name": table_name,
+                "version": expected_version,
                 "deleted_snapshots": deleted_snapshots,
-            },
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F17_EVENT_TYPE,
-            source=F17_EVENT_SOURCE,
-            subject=catalog_id,
-            data={"action": "catalog_deleted", **result},
-        )
-        self._circuit_breaker.record_success(tenant_id)
-        return result
+            }
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=F17_FEATURE_CODE,
+                operation="delete_catalog",
+                units=1.0,
+                metadata={
+                    "catalog_id": catalog_id,
+                    "deleted_snapshots": deleted_snapshots,
+                },
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F17_EVENT_TYPE,
+                source=F17_EVENT_SOURCE,
+                subject=catalog_id,
+                data={"action": "catalog_deleted", **result},
+            )
+            self._circuit_breaker.record_success(tenant_id)
+            return result
 
     def create_backup_snapshot(
         self,
@@ -630,19 +657,21 @@ class StoragePartitionBackupService:
             "partition_key": partition_key,
             "payload_sha256": payload_sha256,
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=tenant_id,
-            scope="f17.create_backup_snapshot",
-            idempotency_key=idempotency_key,
-            payload=idem_payload,
-        )
-        if hit is not None:
-            return hit.response
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f17.create_backup_snapshot",
+                idempotency_key=idempotency_key,
+                payload=idem_payload,
+            )
+            if hit is not None:
+                return hit.response
 
-        with self._db.connect() as conn:
             catalog = conn.execute(
                 """
-                SELECT id, shard_count FROM supervideodownloader_storage_partition_catalog_f17
+                SELECT id, shard_count, status FROM supervideodownloader_storage_partition_catalog_f17
                 WHERE id = ? AND tenant_id = ?
                 """,
                 (catalog_id, tenant_id),
@@ -652,6 +681,10 @@ class StoragePartitionBackupService:
                     f"Partition catalog '{catalog_id}' not found for tenant '{tenant_id}'"
                 )
 
+            if catalog["status"] != "active":
+                raise DomainValidationError(
+                    "Catalog must be active to create snapshots."
+                )
             shard_count = int(catalog["shard_count"])
             shard_index = _compute_shard_index(tenant_id, partition_key, shard_count)
             snapshot_id = f"snp_{secrets.token_hex(12)}"
@@ -688,51 +721,53 @@ class StoragePartitionBackupService:
                     created_at,
                 ),
             )
-            conn.commit()
 
-        result = {
-            "id": snapshot_id,
-            "catalog_id": catalog_id,
-            "tenant_id": tenant_id,
-            "partition_key": partition_key,
-            "shard_index": shard_index,
-            "size_bytes": size_bytes,
-            "payload_sha256": payload_sha256,
-            "snapshot_hmac": snapshot_hmac,
-            "restore_verified": False,
-            "created_at": created_at,
-        }
-
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=F17_FEATURE_CODE,
-            operation="create_backup_snapshot",
-            units=1.0,
-            metadata={
+            result = {
+                "id": snapshot_id,
                 "catalog_id": catalog_id,
-                "snapshot_id": snapshot_id,
+                "tenant_id": tenant_id,
+                "partition_key": partition_key,
                 "shard_index": shard_index,
                 "size_bytes": size_bytes,
-            },
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F17_EVENT_TYPE,
-            source=F17_EVENT_SOURCE,
-            subject=snapshot_id,
-            data={"action": "snapshot_created", "snapshot": result},
-        )
-        self._shared.save_idempotency(
-            tenant_id=tenant_id,
-            scope="f17.create_backup_snapshot",
-            idempotency_key=idempotency_key,
-            payload=idem_payload,
-            response=result,
-            status_code=201,
-        )
-        self._circuit_breaker.record_success(tenant_id)
-        return result
+                "payload_sha256": payload_sha256,
+                "snapshot_hmac": snapshot_hmac,
+                "restore_verified": False,
+                "created_at": created_at,
+            }
+
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=F17_FEATURE_CODE,
+                operation="create_backup_snapshot",
+                units=1.0,
+                metadata={
+                    "catalog_id": catalog_id,
+                    "snapshot_id": snapshot_id,
+                    "shard_index": shard_index,
+                    "size_bytes": size_bytes,
+                },
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F17_EVENT_TYPE,
+                source=F17_EVENT_SOURCE,
+                subject=snapshot_id,
+                data={"action": "snapshot_created", "snapshot": result},
+            )
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f17.create_backup_snapshot",
+                idempotency_key=idempotency_key,
+                payload=idem_payload,
+                response=result,
+                status_code=201,
+            )
+            self._circuit_breaker.record_success(tenant_id)
+            return result
 
     def verify_restore_drill(
         self,
@@ -750,7 +785,8 @@ class StoragePartitionBackupService:
         )
         candidate_sha256 = sha256_hex(candidate_bytes)
 
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT * FROM svd_b12_f17_backup_snapshots
@@ -781,12 +817,19 @@ class StoragePartitionBackupService:
                     code="CHECKSUM_MISMATCH",
                 )
 
-            if not hmac.compare_digest(row["payload_sha256"], candidate_sha256):
+            if len(candidate_bytes) != row["size_bytes"] or not hmac.compare_digest(
+                row["payload_sha256"], candidate_sha256
+            ):
                 raise DomainValidationError(
                     "Restore drill candidate payload SHA-256 does not match snapshot",
                     code="CHECKSUM_MISMATCH",
                 )
 
+            if row["restore_verified"]:
+                return self._row_to_snapshot(row) | {
+                    "candidate_sha256": candidate_sha256,
+                    "verification_mode": "candidate_checksum_only",
+                }
             conn.execute(
                 """
                 UPDATE svd_b12_f17_backup_snapshots
@@ -795,37 +838,39 @@ class StoragePartitionBackupService:
                 """,
                 (snapshot_id, tenant_id),
             )
-            conn.commit()
 
-        verified_at = utc_now_iso()
-        result = self._row_to_snapshot(row)
-        result["restore_verified"] = True
-        result["candidate_sha256"] = candidate_sha256
-        result["verified_at"] = verified_at
+            verified_at = utc_now_iso()
+            result = self._row_to_snapshot(row)
+            result["restore_verified"] = True
+            result["candidate_sha256"] = candidate_sha256
+            result["verification_mode"] = "candidate_checksum_only"
+            result["verified_at"] = verified_at
 
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=F17_FEATURE_CODE,
-            operation="verify_restore_drill",
-            units=1.0,
-            metadata={"snapshot_id": snapshot_id, "verified": True},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F17_EVENT_TYPE,
-            source=F17_EVENT_SOURCE,
-            subject=snapshot_id,
-            data={"action": "restore_drill_verified", "snapshot": result},
-        )
-        self._circuit_breaker.record_success(tenant_id)
-        return result
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=F17_FEATURE_CODE,
+                operation="verify_restore_drill",
+                units=1.0,
+                metadata={"snapshot_id": snapshot_id, "verified": True},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F17_EVENT_TYPE,
+                source=F17_EVENT_SOURCE,
+                subject=snapshot_id,
+                data={"action": "restore_drill_verified", "snapshot": result},
+            )
+            self._circuit_breaker.record_success(tenant_id)
+            return result
 
     def list_snapshots(
         self, tenant_id: str, catalog_id: str | None = None
     ) -> list[dict[str, Any]]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             if catalog_id is not None:
                 rows = conn.execute(
                     """

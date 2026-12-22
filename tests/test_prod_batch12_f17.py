@@ -397,3 +397,128 @@ def test_usage_ledger_and_cloudevents_outbox(tmp_path: Path) -> None:
         assert evt["specversion"] == "1.0"
         assert evt["type"] == F17_EVENT_TYPE
         assert len(evt["signature_hmac"]) == 64
+
+
+def test_snapshot_and_candidate_check_rollback_atomic(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from concurrent.futures import ThreadPoolExecutor
+
+    svc, db, shared = _make_service(tmp_path)
+    cat = svc.create_catalog(
+        "tenant",
+        "actor",
+        table_name="fixture",
+        backup_endpoint="https://example.com/backup",
+    )
+    payload = base64.b64encode(b"fixture").decode()
+    args = dict(
+        partition_key="fixture", payload_bytes_b64=payload, idempotency_key="once"
+    )
+    with closing(db.connect()) as conn, conn:
+        conn.execute(
+            "CREATE TRIGGER stop_event BEFORE INSERT ON svd_b12_cloudevents_outbox BEGIN SELECT RAISE(ABORT,'fixture rollback'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.create_backup_snapshot("tenant", "actor", cat["id"], **args)
+    assert svc.list_snapshots("tenant") == []
+    with closing(db.connect()) as conn, conn:
+        conn.execute("DROP TRIGGER stop_event")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        snapshots = list(
+            pool.map(
+                lambda _: svc.create_backup_snapshot(
+                    "tenant", "actor", cat["id"], **args
+                ),
+                range(2),
+            )
+        )
+    assert snapshots[0] == snapshots[1]
+    sid = snapshots[0]["id"]
+    with closing(db.connect()) as conn, conn:
+        conn.execute(
+            "CREATE TRIGGER stop_event BEFORE INSERT ON svd_b12_cloudevents_outbox BEGIN SELECT RAISE(ABORT,'fixture rollback'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.verify_restore_drill("tenant", "actor", sid, candidate_payload_b64=payload)
+    assert not svc.list_snapshots("tenant")[0]["restore_verified"]
+    with closing(db.connect()) as conn, conn:
+        conn.execute("DROP TRIGGER stop_event")
+    result = svc.verify_restore_drill(
+        "tenant", "actor", sid, candidate_payload_b64=payload
+    )
+    assert result["verification_mode"] == "candidate_checksum_only"
+    assert svc.verify_restore_drill(
+        "tenant", "actor", sid, candidate_payload_b64=payload
+    )["restore_verified"]
+    assert (
+        len(
+            [
+                x
+                for x in shared.list_usage(tenant_id="tenant")
+                if x["operation"] == "verify_restore_drill"
+            ]
+        )
+        == 1
+    )
+
+
+def test_paused_catalog_cannot_create_new_snapshot(tmp_path):
+    svc, _, _ = _make_service(tmp_path)
+    cat = svc.create_catalog(
+        "tenant",
+        "actor",
+        table_name="fixture",
+        backup_endpoint="https://example.com/backup",
+    )
+    svc.update_catalog(
+        "tenant", "actor", cat["id"], expected_version=1, status="paused"
+    )
+    with pytest.raises(DomainValidationError, match="must be active"):
+        svc.create_backup_snapshot(
+            "tenant",
+            "actor",
+            cat["id"],
+            partition_key="fixture",
+            payload_bytes_b64=base64.b64encode(b"fixture").decode(),
+        )
+    assert svc.list_snapshots("tenant") == []
+
+
+def test_catalog_changes_rollback_with_outbox(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    svc, db, _ = _make_service(tmp_path)
+
+    def block():
+        with closing(db.connect()) as conn, conn:
+            conn.execute(
+                "CREATE TRIGGER stop_catalog_event BEFORE INSERT ON svd_b12_cloudevents_outbox BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+            )
+
+    def unblock():
+        with closing(db.connect()) as conn, conn:
+            conn.execute("DROP TRIGGER stop_catalog_event")
+
+    args = dict(
+        table_name="fixture",
+        backup_endpoint="https://example.com/backup",
+        idempotency_key="once",
+    )
+    block()
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.create_catalog("tenant", "actor", **args)
+    assert svc.list_catalogs("tenant") == []
+    unblock()
+    cat = svc.create_catalog("tenant", "actor", **args)
+    block()
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.update_catalog(
+            "tenant", "actor", cat["id"], expected_version=1, status="paused"
+        )
+    assert svc.get_catalog("tenant", cat["id"])["status"] == "active"
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.delete_catalog("tenant", "actor", cat["id"], expected_version=1)
+    assert svc.get_catalog("tenant", cat["id"])["version"] == 1
+    unblock()
