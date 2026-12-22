@@ -534,45 +534,47 @@ class PostDownloadHooksService:
                 (delivery_id,),
             ).fetchone()
 
-        assert row is not None
+            assert row is not None
+            self.db.record_usage(
+                connection=conn,
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                feature_id=FEATURE_ID,
+                resource_id=delivery_id,
+                operation="dispatch_delivery",
+                units=float(attempt_count),
+                unit_kind="delivery_attempts",
+                metadata={
+                    "hook_id": clean_hook_id,
+                    "event_name": clean_event_name,
+                    "status": delivery_status,
+                    "backoff_ms": backoff_ms,
+                },
+            )
+            self.db.emit_cloudevent(
+                event_type=EVENT_TYPE,
+                source=EVENT_SOURCE,
+                subject=delivery_id,
+                connection=conn,
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                data={
+                    "action": "delivery_dispatched",
+                    "hook_id": clean_hook_id,
+                    "delivery_id": delivery_id,
+                    "delivery_key": clean_delivery_key,
+                    "event_name": clean_event_name,
+                    "status": delivery_status,
+                    "attempt_count": attempt_count,
+                    "backoff_ms": backoff_ms,
+                    "signature_hmac": signature_hmac,
+                },
+            )
+
         if failed:
             self.db.circuit_breaker.record_failure(clean_tenant)
         else:
             self.db.circuit_breaker.record_success(clean_tenant)
-
-        self.db.record_usage(
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            feature_id=FEATURE_ID,
-            resource_id=delivery_id,
-            operation="dispatch_delivery",
-            units=float(attempt_count),
-            unit_kind="delivery_attempts",
-            metadata={
-                "hook_id": clean_hook_id,
-                "event_name": clean_event_name,
-                "status": delivery_status,
-                "backoff_ms": backoff_ms,
-            },
-        )
-        self.db.emit_cloudevent(
-            event_type=EVENT_TYPE,
-            source=EVENT_SOURCE,
-            subject=delivery_id,
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            data={
-                "action": "delivery_dispatched",
-                "hook_id": clean_hook_id,
-                "delivery_id": delivery_id,
-                "delivery_key": clean_delivery_key,
-                "event_name": clean_event_name,
-                "status": delivery_status,
-                "attempt_count": attempt_count,
-                "backoff_ms": backoff_ms,
-                "signature_hmac": signature_hmac,
-            },
-        )
         return _serialize_delivery(row, deduplicated=False)
 
     def delete_hook(

@@ -1,6 +1,7 @@
 """Comprehensive pytest suite for Feature R13-F07 (Automated Post-Download Media Hooks)."""
 
 from __future__ import annotations
+import sqlite3
 
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -441,6 +442,53 @@ def test_parallel_hook_replay_creates_one_delivery(service, db):
         assert (
             conn.execute(
                 "SELECT count(*) FROM svd_b10_usage_ledger WHERE operation = 'dispatch_delivery'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_delivery_and_metering_roll_back_when_outbox_fails(service, db):
+    identity = {"tenant_id": "tenant-a", "actor_id": "worker"}
+    _, hook = service.create_hook(
+        **identity,
+        hook_name="Media callback",
+        webhook_url="https://hooks.example.com/ready",
+        trigger_events=["download.completed"],
+        max_retries=1,
+    )
+    args = {
+        **identity,
+        "hook_id": hook["id"],
+        "delivery_key": "retry-after-outbox-error",
+        "event_name": "download.completed",
+        "payload": {"asset_id": "asset-1"},
+    }
+    deliveries = "SELECT count(*) FROM svd_b10_f07_hook_deliveries"
+    usage = "SELECT count(*) FROM svd_b10_usage_ledger WHERE operation = 'dispatch_delivery'"
+    with db.connect() as conn:
+        conn.execute("""
+            CREATE TRIGGER fail_delivery_outbox BEFORE INSERT ON svd_b10_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT, 'forced outbox failure'); END
+        """)
+    with pytest.raises(sqlite3.IntegrityError, match="forced outbox failure"):
+        service.dispatch_delivery(**args)
+    with db.connect() as conn:
+        assert conn.execute(deliveries).fetchone()[0] == 0
+        assert conn.execute(usage).fetchone()[0] == 0
+        conn.execute("DROP TRIGGER fail_delivery_outbox")
+
+    first = service.dispatch_delivery(**args)
+    second = service.dispatch_delivery(**args)
+    assert first["deduplicated"] is False
+    assert second["deduplicated"] is True
+    assert first["delivery_id"] == second["delivery_id"]
+    with db.connect() as conn:
+        assert conn.execute(deliveries).fetchone()[0] == 1
+        assert conn.execute(usage).fetchone()[0] == 1
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b10_cloudevents_outbox WHERE subject = ?",
+                (first["delivery_id"],),
             ).fetchone()[0]
             == 1
         )
