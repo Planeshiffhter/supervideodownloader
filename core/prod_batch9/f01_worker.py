@@ -29,7 +29,7 @@ from core.prod_batch9.repositories import (
 )
 
 
-def _check_artifact(path: Path, *, expected_bytes: int, expected_sha256: str) -> None:
+def _check_artifact(path: Path, *, expected_bytes: int, expected_sha256: str) -> int:
     if path.is_symlink() or not path.is_file() or path.stat().st_size != expected_bytes:
         raise TransportError(
             "The staged or published artifact is missing or has the wrong size."
@@ -38,6 +38,7 @@ def _check_artifact(path: Path, *, expected_bytes: int, expected_sha256: str) ->
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
     if not hmac.compare_digest(actual, expected_sha256):
         raise TransportError("The file does not match the verified job digest.")
+    return expected_bytes
 
 
 def _same_artifact(staged: Path, artifact: Path) -> bool:
@@ -136,7 +137,12 @@ def run_one(
     elif transfer["status"] != "queued":
         raise DomainValidationError("The job is not queued for the approved URL.")
 
-    def advance(status: str, digest: str | None = None) -> None:
+    def advance(
+        status: str,
+        digest: str | None = None,
+        *,
+        verified_held_bytes: int | None = None,
+    ) -> None:
         nonlocal transfer
         transfer = service.transition_transfer(
             tenant_id=tenant_id,
@@ -145,6 +151,7 @@ def run_one(
             expected_version=transfer["version"],
             target_status=status,
             artifact_sha256=digest,
+            verified_held_bytes=verified_held_bytes,
         )
 
     if not resume_publication:
@@ -173,7 +180,9 @@ def run_one(
         advance("verified", digest)
 
     if transfer["status"] == "verified":
-        _check_artifact(staged, expected_bytes=expected_bytes, expected_sha256=digest)
+        measured_bytes = _check_artifact(
+            staged, expected_bytes=expected_bytes, expected_sha256=digest
+        )
         if resume_publication:
             _sync_file(staged)
         try:
@@ -182,7 +191,7 @@ def run_one(
             if not _same_artifact(staged, artifact):
                 raise FileExistsError("Refusing to replace an unrelated artifact file.")
         _sync_directory(output_dir)
-        advance("completed", digest)
+        advance("completed", digest, verified_held_bytes=measured_bytes)
     else:
         _check_artifact(artifact, expected_bytes=expected_bytes, expected_sha256=digest)
     if _same_artifact(staged, artifact):

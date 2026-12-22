@@ -298,6 +298,7 @@ class MultiStreamQuicAcceleratorService:
         target_status: str,
         simulate_udp_block: bool = False,
         artifact_sha256: str | None = None,
+        verified_held_bytes: int | None = None,
     ) -> dict[str, Any]:
         """Checksummed state transition with [SES-2] deterministic HTTP/2 fallback when UDP/QUIC degrades."""
         self.db.rate_limiter.consume(tenant_id)
@@ -347,6 +348,22 @@ class MultiStreamQuicAcceleratorService:
                 f"{transfer_id}|{tenant_id}|{row['audit_checksum']}|{effective_status}|{protocol}|{current_ver + 1}".encode()
             )
             payload = json.loads(row["payload_json"])
+            # This evidence is supplied only by the private operator worker
+            # after checking the held file. Simulated state transitions and
+            # recovered legacy completed records must not invent byte usage.
+            if verified_held_bytes is not None and (
+                actor_id != "f01-local-worker"
+                or current_status != "verified"
+                or effective_status != "completed"
+                or artifact_sha256 is None
+                or payload.get("artifact_sha256") != artifact_sha256
+                or type(verified_held_bytes) is not int
+                or verified_held_bytes < 1
+                or payload.get("total_bytes") != verified_held_bytes
+            ):
+                raise DomainValidationError(
+                    "A matching verified held artifact is required."
+                )
             if artifact_sha256 is not None:
                 prior_digest = payload.get("artifact_sha256")
                 if prior_digest is not None and prior_digest != artifact_sha256:
@@ -392,6 +409,19 @@ class MultiStreamQuicAcceleratorService:
                 operation="transition_transfer",
                 metadata={"status": effective_status, "protocol": protocol},
             )
+            if verified_held_bytes is not None:
+                self.db.record_usage(
+                    connection=conn,
+                    tenant_id=tenant_id,
+                    actor_id=actor_id,
+                    feature_id=FEATURE_ID,
+                    resource_id=transfer_id,
+                    operation="verified_held_artifact",
+                    units=float(verified_held_bytes),
+                    unit_kind="bytes",
+                    cost_usd=0.0,
+                    metadata={"release_status": "held", "billing_authoritative": False},
+                )
             self.db.emit_cloudevent(
                 connection=conn,
                 event_type=EVENT_TYPE,

@@ -491,3 +491,65 @@ def test_incomplete_and_unverified_transfer_cannot_supply_artifact_identity(work
         service.verified_artifact_identity(
             tenant_id="owner", transfer_id=args["transfer_id"], expected_version=version
         )
+
+
+def test_verified_bytes_commit_once_and_resume_after_failure(work, monkeypatch):
+    service, args = work
+    downloads = []
+
+    def transfer(url, destination, **options):
+        downloads.append(url)
+        destination.write_bytes(BYTES)
+        destination.chmod(0o600)
+        return "HTTP/2"
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", transfer)
+    sql = """SELECT units, unit_kind, cost_usd FROM svd_b9_usage_ledger
+             WHERE feature_id='R13-F01' AND operation='verified_held_artifact'
+             AND tenant_id='owner'"""
+    with closing(service.db.connect()) as conn, conn:
+        conn.execute("""CREATE TRIGGER reject_receipt_meter BEFORE INSERT ON svd_b9_usage_ledger
+            WHEN NEW.operation='verified_held_artifact'
+            BEGIN SELECT RAISE(ABORT, 'fixture receipt metering failure'); END""")
+    with pytest.raises(
+        sqlite3.IntegrityError, match="fixture receipt metering failure"
+    ):
+        f01_worker.run_one(service, **args)
+    assert (
+        service.get_transfer(tenant_id="owner", transfer_id=args["transfer_id"])[
+            "status"
+        ]
+        == "verified"
+    )
+    with closing(service.db.connect()) as conn, conn:
+        assert conn.execute(sql).fetchall() == []
+        conn.execute("DROP TRIGGER reject_receipt_meter")
+    first = f01_worker.run_one(service, **args, resume_publication=True)
+    assert first["release_status"] == "held"
+    assert f01_worker.run_one(service, **args, resume_publication=True) == first
+    with closing(service.db.connect()) as conn:
+        assert [tuple(row) for row in conn.execute(sql)] == [
+            (float(len(BYTES)), "bytes", 0.0)
+        ]
+    assert downloads == [URL]
+
+
+def test_simulated_and_legacy_completions_never_invent_byte_metering(work):
+    service, args = work
+    version = 1
+    for status in ("fallback_h2", "verified", "completed"):
+        job = service.transition_transfer(
+            tenant_id="owner",
+            actor_id="fixture",
+            transfer_id=args["transfer_id"],
+            expected_version=version,
+            target_status=status,
+        )
+        version = job["version"]
+    with closing(service.db.connect()) as conn:
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b9_usage_ledger WHERE operation='verified_held_artifact'"
+            ).fetchone()[0]
+            == 0
+        )
