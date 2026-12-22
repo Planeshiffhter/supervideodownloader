@@ -10,7 +10,8 @@ from urllib.request import Request, urlopen
 from app.services.prod_auth_guard import SqliteAuthRepository
 from scripts.ci.smoke_f01_runtime import request, service
 
-COLLECTION = "/api/v2/supervideodownloader/resumable-dataset-fetcher/fetches"
+COLLECTION = "/api/v2/supervideodownloader/resumable-blake3-weight-dataset-fetcher"
+LEGACY_COLLECTION = "/api/v2/supervideodownloader/resumable-dataset-fetcher/fetches"
 
 
 def read_snapshot(stream):
@@ -54,6 +55,10 @@ def main():
             assert code == 201
             job = json.loads(payload)
             assert job["status"] == "queued"
+            assert request(base, LEGACY_COLLECTION, headers=headers, body=body) == (
+                code,
+                payload,
+            )
             detail = COLLECTION + "/" + job["id"]
         with service(db, env, "--f02-api") as base:
             code, payload = request(base, detail, headers=headers)

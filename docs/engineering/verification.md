@@ -255,8 +255,16 @@ interruption/restart. Provide the OpenSSL executable in the test environment.
 
 In a composed build, start the queue with
 `python -m core.prod_platform serve --database PATH --f02-api`.
-The authenticated F02 collection supports submission, status, listing and
-versioned cancellation. Obtain the job ID and version from the queue. Only
+The authenticated F02 canonical collection
+`/api/v2/supervideodownloader/resumable-blake3-weight-dataset-fetcher`
+supports submission, status, listing and versioned cancellation.
+The previous `/api/v2/supervideodownloader/resumable-dataset-fetcher/fetches`
+path remains an alias against the same tenant-scoped queue and request keys.
+The loopback workspace `/workspace/batch-9/f02` uses the canonical route.
+Enter a test operator or viewer credential; it remains in page memory only.
+Submit an authorized asset with a BLAKE3 digest and use Watch progress or
+Cancel. Disconnect clears the credential, current records, and request
+state. The console never launches the worker or publishes an artifact. Obtain the job ID and version from the queue. Only
 a trusted local operator can invoke `python -m core.prod_batch9.f02_worker`
 with the existing database, tenant, fetch ID, expected version, exact
 approved URL, strong ETag and an existing private output directory.
@@ -265,7 +273,10 @@ job file, synchronizes its directory before recording checkpoints and
 keeps the artifact at its private partial filename even on completion.
 It never publishes an artifact.
 
-Run `python -m scripts.ci.smoke_f02_runtime` in the composed checkout to
+Run `QT_QPA_PLATFORM=offscreen python -m scripts.ci.smoke_f02_browser`
+in the composed checkout to exercise the real Qt Chromium workspace
+against its isolated process (test credentials only). Run
+`python -m scripts.ci.smoke_f02_runtime` in the composed checkout to
 verify the opt-in listener, authorization, persisted queue and cancellation.
 The authenticated `GET /fetches/{id}/events` suffix on the F02 collection
 returns server-sent current-status snapshots and heartbeats. Connect
