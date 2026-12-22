@@ -404,3 +404,21 @@ measured transport evidence. It never stores or serves artifact bytes; do not
 wire private or held transfer artifacts to this simulator. Real authorized
 streaming, cache invalidation, request coalescing, and measured load acceptance
 must be verified separately before release.
+
+### Admin-only advisory F20 views
+
+In a composed build containing F20, launch with `--f20-billing`. This
+explicit option fails closed when F20 is absent or authentication secrets
+are invalid. The GET views require an authenticated tenant admin or owner.
+
+- `/api/v2/supervideodownloader/stripe-usage-metering-self-serve-billing/usage-preview?period=YYYY-MM`
+  returns F02 checkpoint bytes and F01 verified held artifact size separately.
+  These are local accounting observations, never provider charges or a
+  cross-feature total. No checkout or invoice is generated.
+- `/api/v2/supervideodownloader/stripe-usage-metering-self-serve-billing/entitlements/{id}/period?period=YYYY-MM`
+  reads an existing local draft period; it does not create a period, expose
+  billing contact data, or authorize payment. Other tenants receive 404.
+- Run `python -m scripts.ci.smoke_f20_foundation` in a composed build with
+  F01, F02 and F20. The smoke verifies the real listener and local fixture
+  worker, read-only advisory views and restart/revocation. This does not
+  establish payment-provider integration or production billing readiness.
