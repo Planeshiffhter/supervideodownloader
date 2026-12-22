@@ -257,3 +257,62 @@ async def test_authenticated_usage_read_is_scoped_and_never_recharges(tmp_path):
             conn.execute("SELECT count(*) FROM svd_b11_f11_span_samples").fetchone()[0]
             == 0
         )
+
+
+async def test_usage_runtime_mount_validates_secrets_and_closes_auth(
+    tmp_path, monkeypatch
+):
+    from contextlib import closing
+    from datetime import UTC, datetime, timedelta
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from app.services.prod_auth_guard import (
+        AuthConfigurationError,
+        SqliteAuthRepository,
+    )
+    from core.prod_batch11 import f11_runtime
+    from core.prod_batch11.f11_usage_routes import USAGE_PATH
+    from core.prod_platform.migrations import apply_all_migrations
+
+    path = tmp_path / "mounted.db"
+    monkeypatch.delenv("SVD_SIGNING_SECRET", raising=False)
+    monkeypatch.delenv("SVD_ENCRYPTION_KEY", raising=False)
+    with pytest.raises(AuthConfigurationError):
+        f11_runtime.configure_f11(web.Application(), path)
+    assert not path.exists()
+    monkeypatch.setenv("SVD_SIGNING_SECRET", "s" * 32)
+    monkeypatch.setenv("SVD_ENCRYPTION_KEY", "e" * 32)
+    apply_all_migrations(path)
+    with closing(SqliteAuthRepository(path)) as auth:
+        _, key = auth.issue_api_key(
+            tenant_id="fixture", actor_id="viewer", roles=["viewer"]
+        )
+    closed = []
+
+    class TrackedAuth(SqliteAuthRepository):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    monkeypatch.setattr(f11_runtime, "SqliteAuthRepository", TrackedAuth)
+    today = datetime.now(UTC).date()
+    query = {
+        "start_date": today.isoformat(),
+        "end_date": (today + timedelta(days=1)).isoformat(),
+    }
+    app = web.Application()
+    f11_runtime.configure_f11(app, path)
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.get(USAGE_PATH, params=query)).status == 401
+        response = await client.get(
+            USAGE_PATH, params=query, headers={"X-API-Key": key}
+        )
+        assert response.status == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        result = await response.json()
+        assert result["usage"] == [] and result["workflow_runs"] == []
+        assert result["billing_authoritative"] is False
+        assert not closed
+    assert closed == [True]
