@@ -3,6 +3,7 @@
 import json
 import socket
 import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import time
@@ -25,7 +26,7 @@ async def test_start_migrates_before_serving(tmp_path: Path) -> None:
             assert response.status == 200
             assert response.headers["Cache-Control"] == "no-store"
             assert await response.json() == {"status": "ok"}
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection:
             row = connection.execute(
                 "SELECT name FROM sqlite_schema WHERE name = 'svd_auth_api_keys'"
             ).fetchone()

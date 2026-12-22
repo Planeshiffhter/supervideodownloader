@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 from pathlib import Path
@@ -51,14 +52,14 @@ def test_failed_migration_rolls_back_entire_batch(
     monkeypatch.setattr(migrations, "MIGRATIONS_DIR", source)
     db_path = tmp_path / "existing.db"
 
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute("CREATE TABLE existing_data(value TEXT)")
         conn.execute("INSERT INTO existing_data VALUES ('preserved')")
 
     with pytest.raises(sqlite3.OperationalError, match="syntax error"):
         apply_all_migrations(db_path)
 
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         assert conn.execute("SELECT value FROM existing_data").fetchall() == [
             ("preserved",)
         ]

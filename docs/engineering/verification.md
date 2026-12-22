@@ -366,3 +366,24 @@ payload. A missing acknowledgement is not proof of failure. Retry with
 the same approved receiver directory; an expired claimed attempt requires
 explicit `--recover`, and exhausted attempts are recorded as unknown.
 A local receipt is not external DAG execution, publication, or billing.
+
+### F17 private local partition backup drill
+
+F17 snapshot metadata and caller-provided checksum verification are not
+proof a remote object was stored or restored. In a composed F17 build,
+a trusted operator can run `python -m core.prod_batch12.f17_local_backup --help`.
+Use a signed existing tenant snapshot, an owner-only source directory,
+a distinct owner-only object directory and an independent restore directory.
+`store` validates size and hash before writing one non-overwriting,
+fsynced object; the durable pending receipt allows retry after failure.
+`drill` reads those stored bytes, checks the attestation and receipt,
+and materializes and re-verifies an independent copy. Existing unclaimed
+files are never treated as backup evidence. The local receipt blocks
+catalog cascade until an explicit retention workflow exists.
+A successful local drill is not a live Postgres restore or external
+S3/R2/GCS backup. No cloud credentials or external network are used.
+
+Batch11/12 transaction helpers share the exact versions used by F15/F16.
+Batch12 caller transactions bind metadata, replay, usage and events;
+the additive F17 local-object receipt table participates in the existing
+17-migration catalog and never backfills a stored or restored claim.

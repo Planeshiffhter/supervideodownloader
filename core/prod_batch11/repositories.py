@@ -275,7 +275,7 @@ class Batch11SqliteDatabase:
 
     def apply_migrations(self) -> None:
         ddl = MIGRATION_PATH.read_text(encoding="utf-8")
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             conn.executescript(ddl)
             conn.commit()
 
@@ -469,7 +469,7 @@ class Batch11SharedRepository:
     def list_cloudevents(
         self, *, tenant_id: str, event_type: str | None = None, limit: int = 50
     ) -> list[dict[str, Any]]:
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             if event_type:
                 rows = conn.execute(
                     """
@@ -506,7 +506,7 @@ class Batch11SharedRepository:
     def list_usage(
         self, *, tenant_id: str, feature_code: str | None = None
     ) -> list[dict[str, Any]]:
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             if feature_code:
                 rows = conn.execute(
                     """
