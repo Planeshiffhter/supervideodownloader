@@ -1,27 +1,11 @@
-# Contributing to Super Video Downloader
+# Contributing to Super Video Downloader (`supervideodownloader`)
 
-## 从源码运行
+Thank you for contributing. All contributions must follow `AGENTS.md` and `docs/engineering/verification.md`.
 
-使用 uv 和 Python 3.13 安装锁定的依赖并运行桌面应用。报告问题时，请提供复现步骤、实际表现和相关日志。
+## Pull Request Workflow
 
-```sh
-uv sync --locked
-uv run --no-sync Ghost-Downloader-3.py
-uv run --no-sync Ghost-Downloader-3.py ghd --help
-```
-
-## Development checks
-
-Run the desktop suite from the repository root. Set `QT_QPA_PLATFORM=offscreen` on headless Linux.
-
-```sh
-uv sync --locked
-uv run --no-sync pytest
-```
-
-See the [browser extension build instructions](README.md#browser-extension) for its type check and build.
-Open issues and pull requests in [Planeshiffhter/supervideodownloader](https://github.com/Planeshiffhter/supervideodownloader).
-Include reproduction steps, expected behavior, and relevant logs in bug reports.
-
-The project is licensed under [GPLv3](LICENSE). See [DEPENDENCY_AUDIT.md](DEPENDENCY_AUDIT.md)
-for dependency provenance and the [compatibility entry point](README.md#run-from-source).
+1. Cut a clean branch from `main` (or the foundation branch `chore/engineering-standards-ci-and-verification-gate`).
+2. Keep every PR strictly scoped—do not edit unrelated lockfiles, CI workflows, or shared configs unless the PR is dedicated to them.
+3. Complete all sections of `.github/pull_request_template.md`, including **Before-Fix / Negative-Case Proof** and **Exact Commands & Results**. Keep incomplete PRs in **Draft** state.
+4. Use `Part of #1 (R13-FXX)` or `Part of #2 (R13-FXX)`—never `Closes #1` or `Closes #2`.
+5. Ensure all checks in `docs/engineering/verification.md` pass locally before marking a PR ready for review.
