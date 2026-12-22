@@ -666,3 +666,101 @@ def test_get_fetch_reads_state_and_checkpoints_from_one_snapshot(tmp_path, monke
     latest = svc.get_fetch(tenant_id=identity["tenant_id"], fetch_id=created["id"])
     assert latest["version"] == 2
     assert len(latest["checkpoints"]) == 1
+
+
+def test_resume_plan_rechecks_on_disk_chunks_without_mutating_job(tmp_path):
+    _, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "tenant-resume", "actor_id": "worker"}
+    contents = b"abcdefghij"
+    _, job = svc.create_fetch(
+        **identity,
+        source_url=VALID_URL,
+        dataset_name="restart",
+        total_bytes=len(contents),
+        chunk_size_bytes=4,
+        expected_blake2b_256=blake2b_256_hex(contents),
+    )
+    for index in range(3):
+        job = svc.checkpoint_chunk(
+            **identity,
+            fetch_id=job["id"],
+            chunk_index=index,
+            byte_offset=index * 4,
+            chunk_bytes=contents[index * 4 : index * 4 + 4],
+        )
+    on_disk = tmp_path / "restart.part"
+    on_disk.write_bytes(b"abcdZZZZi")
+    _, restarted = _make_service(tmp_path)
+    args = dict(
+        tenant_id=identity["tenant_id"],
+        fetch_id=job["id"],
+        expected_version=job["version"],
+    )
+    with on_disk.open("rb") as partial:
+        partial.seek(1)
+        assert restarted.plan_resume(**args, artifact=partial) == {
+            "version": job["version"],
+            "reusable_chunk_indices": [0],
+            "reusable_bytes": 4,
+        }
+        assert partial.tell() == 1
+        with pytest.raises(ResourceNotFoundError):
+            restarted.plan_resume(
+                **(args | {"tenant_id": "different-tenant"}), artifact=partial
+            )
+        with pytest.raises(OptimisticLockError):
+            restarted.plan_resume(**(args | {"expected_version": 1}), artifact=partial)
+        assert partial.tell() == 1
+    assert on_disk.read_bytes() == b"abcdZZZZi"
+    snapshot = restarted.get_fetch(tenant_id=identity["tenant_id"], fetch_id=job["id"])
+    assert (snapshot["status"], snapshot["version"]) == ("verifying", job["version"])
+
+    # A caller may restore the missing ranges, but finalization still rechecks
+    # the entire file, independently of the reusable-range plan.
+    with on_disk.open("r+b") as partial:
+        partial.seek(4)
+        partial.write(contents[4:])
+        partial.seek(0)
+        completed = restarted.verify_artifact(
+            **args, actor_id="worker", artifact=partial
+        )
+    assert completed["status"] == "completed"
+
+
+def test_resume_plan_rejects_changes_during_file_read(tmp_path):
+    _, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "tenant-resume", "actor_id": "worker"}
+    _, job = svc.create_fetch(
+        **identity,
+        source_url=VALID_URL,
+        dataset_name="stale-plan",
+        total_bytes=8,
+        chunk_size_bytes=4,
+        expected_blake2b_256=VALID_DIGEST,
+    )
+    job = svc.checkpoint_chunk(
+        **identity,
+        fetch_id=job["id"],
+        chunk_index=0,
+        byte_offset=0,
+        chunk_bytes=b"abcd",
+    )
+
+    class AdvancingStream(BytesIO):
+        def read(self, size=-1):
+            svc.checkpoint_chunk(
+                **identity,
+                fetch_id=job["id"],
+                chunk_index=1,
+                byte_offset=4,
+                chunk_bytes=b"efgh",
+            )
+            return super().read(size)
+
+    with pytest.raises(OptimisticLockError):
+        svc.plan_resume(
+            tenant_id=identity["tenant_id"],
+            fetch_id=job["id"],
+            expected_version=job["version"],
+            artifact=AdvancingStream(b"abcd"),
+        )

@@ -85,6 +85,20 @@ def _validate_non_empty_str(value: Any, field_name: str) -> str:
     return value.strip()
 
 
+def _matches_checkpoint(artifact: BinaryIO, checkpoint: dict[str, Any]) -> bool:
+    artifact.seek(checkpoint["byte_offset"])
+    remaining = checkpoint["byte_length"]
+    digest = hashlib.blake2b(digest_size=32)
+    while remaining:
+        read_size = min(remaining, 1024**2)
+        chunk = artifact.read(read_size)
+        if not isinstance(chunk, bytes) or not 0 < len(chunk) <= read_size:
+            return False
+        digest.update(chunk)
+        remaining -= len(chunk)
+    return hmac.compare_digest(digest.hexdigest(), checkpoint["blake2b_256"])
+
+
 class ResumableBlake3FetcherService:
     """Tenant-isolated service for resumable BLAKE3/BLAKE2b-256 weight and dataset fetching."""
 
@@ -626,6 +640,69 @@ class ResumableBlake3FetcherService:
             )
         self._db.circuit_breaker.record_success(tenant)
         return result
+
+    def plan_resume(
+        self,
+        *,
+        tenant_id: str,
+        fetch_id: str,
+        expected_version: int,
+        artifact: BinaryIO,
+    ) -> dict[str, Any]:
+        """Check reusable ranges in an exclusively owned, seekable partial file."""
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        clean_id = _validate_non_empty_str(fetch_id, "fetch_id")
+        version = _validate_positive_int(expected_version, "expected_version")
+        fetch = self.get_fetch(tenant_id=tenant, fetch_id=clean_id)
+        if fetch["version"] != version:
+            raise OptimisticLockError(
+                "Fetch changed before resume planning.",
+                current_version=fetch["version"],
+            )
+        if fetch["status"] in {"completed", "failed", "cancelled"}:
+            raise DomainValidationError(
+                "A terminal fetch cannot be resumed.", code="FETCH_NOT_RESUMABLE"
+            )
+
+        start = artifact.tell()
+        chunk_size = fetch["chunk_size_bytes"]
+        total = fetch["total_bytes"]
+        reusable: list[int] = []
+        reusable_bytes = 0
+        try:
+            for checkpoint in fetch["checkpoints"]:
+                index = checkpoint["chunk_index"]
+                offset = index * chunk_size
+                length = min(chunk_size, total - offset)
+                if (
+                    checkpoint["verified"]
+                    and 0 <= offset < total
+                    and checkpoint["byte_offset"] == offset
+                    and checkpoint["byte_length"] == length
+                    and _matches_checkpoint(artifact, checkpoint)
+                ):
+                    reusable.append(index)
+                    reusable_bytes += length
+        finally:
+            artifact.seek(start)
+
+        with closing(self._db.connect()) as conn:
+            latest = conn.execute(
+                "SELECT version FROM supervideodownloader_core_f02_state_f02 WHERE tenant_id = ? AND id = ?",
+                (tenant, clean_id),
+            ).fetchone()
+        if latest is None:
+            raise ResourceNotFoundError("Fetch not found for this tenant.")
+        if latest["version"] != version:
+            raise OptimisticLockError(
+                "Fetch changed during resume planning.",
+                current_version=latest["version"],
+            )
+        return {
+            "version": version,
+            "reusable_chunk_indices": reusable,
+            "reusable_bytes": reusable_bytes,
+        }
 
     def verify_artifact(
         self,
