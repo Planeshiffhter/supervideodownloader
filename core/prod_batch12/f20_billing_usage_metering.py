@@ -8,6 +8,10 @@ immutable usage ledgers, and CloudEvents 1.0 outbox.
 
 from __future__ import annotations
 
+import re
+from decimal import Decimal, InvalidOperation
+from contextlib import closing
+from datetime import date
 import math
 import secrets
 from typing import Any
@@ -34,6 +38,56 @@ TIER_BASE_CENTS: dict[str, int] = {
     "team": 4900,
     "enterprise": 29900,
 }
+
+
+UNITS_PER_GB = 10_000
+MAX_GB = 10**9
+MAX_RATE_CENTS = 10**6
+
+
+def _integer_bound(value, field, minimum, maximum):
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise DomainValidationError(
+            f"{field} must be an integer within the supported bounds."
+        )
+    return value
+
+
+def _usage_units(value):
+    if type(value) not in (int, float):
+        raise DomainValidationError("delta_gb must be a finite number.")
+    try:
+        exact = Decimal(str(value))
+        if not exact.is_finite() or not 0 <= exact <= MAX_GB:
+            raise DomainValidationError("delta_gb outside supported bounds.")
+        units = exact * UNITS_PER_GB
+        if units != units.to_integral_value():
+            raise DomainValidationError(
+                "delta_gb requires at most four decimal places."
+            )
+        return int(units)
+    except InvalidOperation as error:
+        raise DomainValidationError("Invalid usage amount.") from error
+
+
+def _draft_material(invoice):
+    return canonical_json(
+        {
+            k: invoice[k]
+            for k in (
+                "id",
+                "tenant_id",
+                "entitlement_id",
+                "period_label",
+                "consumed_gb",
+                "overage_gb",
+                "total_cents",
+                "invoice_status",
+                "billing_authoritative",
+                "created_at",
+            )
+        }
+    )
 
 
 class BillingUsageMeteringService:
@@ -90,13 +144,10 @@ class BillingUsageMeteringService:
             raise DomainValidationError(
                 f"plan_tier must be one of {sorted(TIER_BASE_CENTS)}"
             )
-        if not isinstance(monthly_quota_gb, int) or monthly_quota_gb <= 0:
-            raise DomainValidationError("monthly_quota_gb must be a positive integer")
-        if (
-            not isinstance(overage_rate_cents_per_gb, int)
-            or overage_rate_cents_per_gb < 0
-        ):
-            raise DomainValidationError("overage_rate_cents_per_gb must be >= 0")
+        _integer_bound(monthly_quota_gb, "monthly_quota_gb", 1, MAX_GB)
+        _integer_bound(
+            overage_rate_cents_per_gb, "overage_rate_cents_per_gb", 0, MAX_RATE_CENTS
+        )
         if not isinstance(billing_email, str) or "@" not in billing_email.strip():
             raise DomainValidationError("billing_email must be a valid email address")
 
@@ -106,24 +157,26 @@ class BillingUsageMeteringService:
             "overage_rate_cents_per_gb": int(overage_rate_cents_per_gb),
             "billing_email": billing_email.strip().lower(),
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=tenant_id,
-            scope="f20:create_entitlement",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            return hit.response
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f20:create_entitlement",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                return hit.response
 
-        ent_id = f"ent_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        checksum = hmac_sha256_hex(
-            self._signing_secret,
-            canonical_json(
-                {"id": ent_id, "tenant_id": tenant_id, "version": 1, **req_payload}
-            ),
-        )
-        with self._db.connect() as conn:
+            ent_id = f"ent_{secrets.token_hex(12)}"
+            now = utc_now_iso()
+            checksum = hmac_sha256_hex(
+                self._signing_secret,
+                canonical_json(
+                    {"id": ent_id, "tenant_id": tenant_id, "version": 1, **req_payload}
+                ),
+            )
             conn.execute(
                 """
                 INSERT INTO supervideodownloader_billing_entitlements_f20
@@ -144,47 +197,49 @@ class BillingUsageMeteringService:
                     now,
                 ),
             )
-            conn.commit()
             row = conn.execute(
                 "SELECT * FROM supervideodownloader_billing_entitlements_f20 WHERE id = ? AND tenant_id = ?",
                 (ent_id, tenant_id),
             ).fetchone()
 
-        result = self._row_to_entitlement(row)
-        self._shared.save_idempotency(
-            tenant_id=tenant_id,
-            scope="f20:create_entitlement",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
-        )
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code="R13-F20",
-            operation="create_entitlement",
-            units=1.0,
-            cost_micro_usd=50,
-            metadata={"entitlement_id": ent_id, "plan_tier": plan_tier},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F20_EVENT_TYPE,
-            source=F20_SOURCE,
-            subject=ent_id,
-            data={
-                "action": "entitlement_created",
-                "entitlement_id": ent_id,
-                "plan_tier": plan_tier,
-            },
-        )
-        self._breaker.record_success(tenant_id)
-        return result
+            result = self._row_to_entitlement(row)
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f20:create_entitlement",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=result,
+                status_code=201,
+            )
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code="R13-F20",
+                operation="create_entitlement",
+                units=1.0,
+                cost_micro_usd=50,
+                metadata={"entitlement_id": ent_id, "plan_tier": plan_tier},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F20_EVENT_TYPE,
+                source=F20_SOURCE,
+                subject=ent_id,
+                data={
+                    "action": "entitlement_created",
+                    "entitlement_id": ent_id,
+                    "plan_tier": plan_tier,
+                },
+            )
+            self._breaker.record_success(tenant_id)
+            return result
 
     def list_entitlements(self, tenant_id: str) -> list[dict[str, Any]]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT * FROM supervideodownloader_billing_entitlements_f20 WHERE tenant_id = ? ORDER BY created_at DESC",
                 (tenant_id,),
@@ -193,7 +248,7 @@ class BillingUsageMeteringService:
 
     def get_entitlement(self, tenant_id: str, entitlement_id: str) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM supervideodownloader_billing_entitlements_f20 WHERE id = ? AND tenant_id = ?",
                 (entitlement_id, tenant_id),
@@ -216,7 +271,7 @@ class BillingUsageMeteringService:
         status: str | None = None,
     ) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM supervideodownloader_billing_entitlements_f20 WHERE id = ? AND tenant_id = ?",
                 (entitlement_id, tenant_id),
@@ -234,12 +289,17 @@ class BillingUsageMeteringService:
             new_quota = (
                 int(row["monthly_quota_gb"])
                 if monthly_quota_gb is None
-                else int(monthly_quota_gb)
+                else _integer_bound(monthly_quota_gb, "monthly_quota_gb", 1, MAX_GB)
             )
             new_rate = (
                 int(row["overage_rate_cents_per_gb"])
                 if overage_rate_cents_per_gb is None
-                else int(overage_rate_cents_per_gb)
+                else _integer_bound(
+                    overage_rate_cents_per_gb,
+                    "overage_rate_cents_per_gb",
+                    0,
+                    MAX_RATE_CENTS,
+                )
             )
             new_status = row["status"] if status is None else status
             if new_quota <= 0:
@@ -306,7 +366,8 @@ class BillingUsageMeteringService:
         expected_version: int,
     ) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT version FROM supervideodownloader_billing_entitlements_f20 WHERE id = ? AND tenant_id = ?",
                 (entitlement_id, tenant_id),
@@ -320,6 +381,13 @@ class BillingUsageMeteringService:
                 raise OptimisticLockError(
                     f"Version conflict deleting entitlement '{entitlement_id}'",
                     current_version=current_version,
+                )
+            if conn.execute(
+                "SELECT 1 FROM svd_b12_f20_usage_invoices WHERE tenant_id=? AND entitlement_id=? LIMIT 1",
+                (tenant_id, entitlement_id),
+            ).fetchone():
+                raise DomainValidationError(
+                    "Billing receipts require a separate retention workflow."
                 )
             conn.execute(
                 "DELETE FROM supervideodownloader_billing_entitlements_f20 WHERE id = ? AND tenant_id = ? AND version = ?",
@@ -349,128 +417,285 @@ class BillingUsageMeteringService:
         delta_gb: float,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Record metered bandwidth GB, compute base + overage invoice, and sign receipt with HMAC-SHA256."""
+        """Record a caller-declared usage delta and a non-billable incremental draft."""
         self._guard(tenant_id)
-        if not isinstance(period_label, str) or not period_label.strip():
-            raise DomainValidationError("period_label must be a non-empty string")
-        if float(delta_gb) < 0.0:
-            raise DomainValidationError("delta_gb must be >= 0")
-
-        ent = self.get_entitlement(tenant_id, entitlement_id)
-        if ent["status"] != "active":
-            raise DomainValidationError("Cannot meter usage on non-active entitlement")
-
+        if (
+            not isinstance(period_label, str)
+            or not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", period_label)
+            or period_label.startswith("0000")
+        ):
+            raise DomainValidationError("Use a YYYY-MM UTC billing period.")
+        delta_units = _usage_units(delta_gb)
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise DomainValidationError("Metering requires a stable idempotency key.")
         req_payload = {
             "entitlement_id": entitlement_id,
-            "period_label": period_label.strip(),
-            "delta_gb": float(delta_gb),
+            "period_label": period_label,
+            "delta_units": delta_units,
+            "actor_id": actor_id,
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=tenant_id,
-            scope="f20:meter_and_invoice",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            return hit.response
-
-        new_used_gb = round(float(ent["used_gb"]) + float(delta_gb), 4)
-        overage_gb = round(max(0.0, new_used_gb - float(ent["monthly_quota_gb"])), 4)
-        base_cents = TIER_BASE_CENTS[ent["plan_tier"]]
-        overage_cents = math.ceil(overage_gb * int(ent["overage_rate_cents_per_gb"]))
-        total_cents = base_cents + overage_cents
-
-        invoice_id = f"inv_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        receipt_input = f"{invoice_id}|{tenant_id}|{entitlement_id}|{period_label.strip()}|{new_used_gb}|{overage_gb}|{total_cents}"
-        receipt_hmac = hmac_sha256_hex(self._signing_secret, receipt_input)
-
-        with self._db.connect() as conn:
-            conn.execute(
-                """
-                UPDATE supervideodownloader_billing_entitlements_f20
-                SET used_gb = ?, updated_at = ?
-                WHERE id = ? AND tenant_id = ?
-                """,
-                (new_used_gb, now, entitlement_id, tenant_id),
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            ent = conn.execute(
+                "SELECT * FROM supervideodownloader_billing_entitlements_f20 WHERE tenant_id=? AND id=?",
+                (tenant_id, entitlement_id),
+            ).fetchone()
+            if ent is None:
+                raise ResourceNotFoundError("Entitlement not found.")
+            if conn.execute(
+                """SELECT 1 FROM svd_b12_f20_usage_invoices WHERE tenant_id=? AND entitlement_id=?
+                   AND invoice_status!='draft' LIMIT 1""",
+                (tenant_id, entitlement_id),
+            ).fetchone():
+                raise DomainValidationError(
+                    "Legacy billing records require reconciliation before new drafts."
+                )
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f20:meter_draft_v2",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                return hit.response
+            if ent["status"] != "active":
+                raise DomainValidationError(
+                    "Cannot meter usage on non-active entitlement."
+                )
+            window = conn.execute(
+                """SELECT * FROM svd_b12_f20_billing_periods
+                   WHERE entitlement_id=? AND tenant_id=? AND period_label=?""",
+                (entitlement_id, tenant_id, period_label),
+            ).fetchone()
+            if window is None:
+                if (
+                    ent["used_gb"]
+                    and not conn.execute(
+                        "SELECT 1 FROM svd_b12_f20_billing_periods WHERE tenant_id=? AND entitlement_id=? LIMIT 1",
+                        (tenant_id, entitlement_id),
+                    ).fetchone()
+                ):
+                    raise DomainValidationError(
+                        "Legacy usage requires reconciliation before new drafts."
+                    )
+                quota = _integer_bound(ent["monthly_quota_gb"], "quota", 1, MAX_GB)
+                rate = _integer_bound(
+                    ent["overage_rate_cents_per_gb"], "rate", 0, MAX_RATE_CENTS
+                )
+                base = TIER_BASE_CENTS[ent["plan_tier"]]
+                previous_units = previous_quote = 0
+            else:
+                quota, rate, base = (
+                    window["quota_gb"],
+                    window["rate_cents_per_gb"],
+                    window["base_cents"],
+                )
+                previous_units, previous_quote = (
+                    window["consumed_units"],
+                    window["quoted_total_cents"],
+                )
+            consumed = previous_units + delta_units
+            if consumed > MAX_GB * UNITS_PER_GB:
+                raise DomainValidationError(
+                    "Billing period exceeds supported usage bounds."
+                )
+            overage = max(0, consumed - quota * UNITS_PER_GB)
+            quote = base + (overage * rate + UNITS_PER_GB - 1) // UNITS_PER_GB
+            incremental = quote - previous_quote
+            if incremental < 0:
+                raise DomainValidationError(
+                    "Billing period is inconsistent; reconciliation required."
+                )
+            if window is None:
+                conn.execute(
+                    """INSERT INTO svd_b12_f20_billing_periods
+                       (entitlement_id,tenant_id,period_label,consumed_units,quota_gb,rate_cents_per_gb,base_cents,quoted_total_cents)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (
+                        entitlement_id,
+                        tenant_id,
+                        period_label,
+                        consumed,
+                        quota,
+                        rate,
+                        base,
+                        quote,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """UPDATE svd_b12_f20_billing_periods SET consumed_units=?,quoted_total_cents=?
+                       WHERE entitlement_id=? AND tenant_id=? AND period_label=?""",
+                    (consumed, quote, entitlement_id, tenant_id, period_label),
+                )
+            lifetime = conn.execute(
+                "SELECT sum(consumed_units) FROM svd_b12_f20_billing_periods WHERE tenant_id=? AND entitlement_id=?",
+                (tenant_id, entitlement_id),
+            ).fetchone()[0]
+            now = utc_now_iso()
+            result = {
+                "id": f"inv_{secrets.token_hex(12)}",
+                "entitlement_id": entitlement_id,
+                "tenant_id": tenant_id,
+                "period_label": period_label,
+                "consumed_gb": consumed / UNITS_PER_GB,
+                "overage_gb": overage / UNITS_PER_GB,
+                "total_cents": incremental,
+                "invoice_status": "draft",
+                "billing_authoritative": False,
+                "created_at": now,
+            }
+            result["receipt_hmac"] = hmac_sha256_hex(
+                self._signing_secret, _draft_material(result)
             )
             conn.execute(
-                """
-                INSERT INTO svd_b12_f20_usage_invoices
-                    (id, entitlement_id, tenant_id, period_label, consumed_gb, overage_gb,
-                     total_cents, invoice_status, receipt_hmac, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'finalized', ?, ?)
-                """,
+                """UPDATE supervideodownloader_billing_entitlements_f20 SET used_gb=?,updated_at=?
+                   WHERE id=? AND tenant_id=?""",
+                (lifetime / UNITS_PER_GB, now, entitlement_id, tenant_id),
+            )
+            conn.execute(
+                """INSERT INTO svd_b12_f20_usage_invoices
+                   (id,entitlement_id,tenant_id,period_label,consumed_gb,overage_gb,total_cents,invoice_status,receipt_hmac,created_at)
+                   VALUES (?,?,?,?,?,?,?,'draft',?,?)""",
                 (
-                    invoice_id,
+                    result["id"],
                     entitlement_id,
                     tenant_id,
-                    period_label.strip(),
-                    new_used_gb,
-                    overage_gb,
-                    total_cents,
-                    receipt_hmac,
+                    period_label,
+                    result["consumed_gb"],
+                    result["overage_gb"],
+                    incremental,
+                    result["receipt_hmac"],
                     now,
                 ),
             )
-            conn.commit()
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f20:meter_draft_v2",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=result,
+                status_code=201,
+            )
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code="R13-F20",
+                operation="meter_draft",
+                units=delta_units / UNITS_PER_GB,
+                cost_micro_usd=0,
+                metadata={
+                    "invoice_id": result["id"],
+                    "period_label": period_label,
+                    "billing_authoritative": False,
+                },
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F20_EVENT_TYPE,
+                source=F20_SOURCE,
+                subject=result["id"],
+                data={
+                    "action": "invoice_draft_recorded",
+                    "entitlement_id": entitlement_id,
+                    "incremental_quote_cents": incremental,
+                    "billing_authoritative": False,
+                },
+            )
+            return result
 
-        result = {
-            "id": invoice_id,
-            "entitlement_id": entitlement_id,
-            "tenant_id": tenant_id,
-            "period_label": period_label.strip(),
-            "consumed_gb": new_used_gb,
-            "overage_gb": overage_gb,
-            "total_cents": total_cents,
-            "invoice_status": "finalized",
-            "receipt_hmac": receipt_hmac,
-            "created_at": now,
+    def preview_transfer_bytes(self, tenant_id: str, period_label: str):
+        """Read actual local F02 checkpoint bytes, never create an invoice."""
+        self._guard(tenant_id)
+        if not isinstance(period_label, str) or not re.fullmatch(
+            r"[0-9]{4}-(0[1-9]|1[0-2])", period_label
+        ):
+            raise DomainValidationError("Use YYYY-MM UTC period.")
+        try:
+            start = date.fromisoformat(period_label + "-01")
+            end = date(
+                start.year + (start.month == 12),
+                1 if start.month == 12 else start.month + 1,
+                1,
+            )
+        except ValueError as error:
+            raise DomainValidationError("Invalid billing period.") from error
+        total = entries = 0
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN")
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='svd_b9_usage_ledger'"
+            ).fetchone():
+                raise DomainValidationError("F02 usage source is unavailable.")
+            for row in conn.execute(
+                """SELECT units FROM svd_b9_usage_ledger WHERE tenant_id=?
+                   AND feature_id='R13-F02' AND operation='checkpoint_chunk' AND unit_kind='bytes'
+                   AND created_at>=? AND created_at<?""",
+                (tenant_id, start.isoformat(), end.isoformat()),
+            ):
+                value = row["units"]
+                if (
+                    not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    or not 0 <= value <= 8 * 1024 * 1024
+                    or int(value) != value
+                ):
+                    raise DomainValidationError("Invalid transfer usage source record.")
+                total += int(value)
+                entries += 1
+        return {
+            "period_label": period_label,
+            "source_feature": "R13-F02",
+            "checkpoint_bytes": total,
+            "entries": entries,
+            "billing_authoritative": False,
+            "invoice_created": False,
         }
-        self._shared.save_idempotency(
-            tenant_id=tenant_id,
-            scope="f20:meter_and_invoice",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
-        )
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code="R13-F20",
-            operation="meter_and_invoice",
-            units=float(delta_gb),
-            cost_micro_usd=total_cents * 10_000,
-            metadata={"invoice_id": invoice_id, "overage_gb": overage_gb},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F20_EVENT_TYPE,
-            source=F20_SOURCE,
-            subject=invoice_id,
-            data={
-                "action": "invoice_finalized",
-                "entitlement_id": entitlement_id,
-                "total_cents": total_cents,
-            },
-        )
-        return result
+
+    def period_summary(self, tenant_id: str, entitlement_id: str, period_label: str):
+        """Read the advisory period total; no new usage or charge is created."""
+        self._guard(tenant_id)
+        with closing(self._db.connect()) as conn:
+            row = conn.execute(
+                """SELECT * FROM svd_b12_f20_billing_periods
+                   WHERE tenant_id=? AND entitlement_id=? AND period_label=?""",
+                (tenant_id, entitlement_id, period_label),
+            ).fetchone()
+            if row is None:
+                raise ResourceNotFoundError("Billing period not found.")
+            return {
+                "period_label": period_label,
+                "consumed_gb": row["consumed_units"] / UNITS_PER_GB,
+                "quoted_total_cents": row["quoted_total_cents"],
+                "quota_gb": row["quota_gb"],
+                "rate_cents_per_gb": row["rate_cents_per_gb"],
+                "billing_authoritative": False,
+            }
 
     def verify_invoice_receipt(self, invoice: dict[str, Any]) -> bool:
-        receipt_input = (
-            f"{invoice['id']}|{invoice['tenant_id']}|{invoice['entitlement_id']}|"
-            f"{invoice['period_label']}|{invoice['consumed_gb']}|{invoice['overage_gb']}|{invoice['total_cents']}"
-        )
-        return verify_hmac_sha256(
-            self._signing_secret, receipt_input, invoice["receipt_hmac"]
-        )
+        """Verify a local non-billable draft; legacy receipts need reconciliation."""
+        try:
+            return (
+                invoice.get("invoice_status") == "draft"
+                and invoice.get("billing_authoritative", False) is False
+                and verify_hmac_sha256(
+                    self._signing_secret,
+                    _draft_material(invoice),
+                    invoice["receipt_hmac"],
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            return False
 
     def list_invoices(
         self, tenant_id: str, entitlement_id: str | None = None
     ) -> list[dict[str, Any]]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             if entitlement_id:
                 rows = conn.execute(
                     "SELECT * FROM svd_b12_f20_usage_invoices WHERE tenant_id = ? AND entitlement_id = ? ORDER BY created_at DESC",
@@ -491,6 +716,7 @@ class BillingUsageMeteringService:
                 "overage_gb": float(r["overage_gb"]),
                 "total_cents": int(r["total_cents"]),
                 "invoice_status": r["invoice_status"],
+                "billing_authoritative": False,
                 "receipt_hmac": r["receipt_hmac"],
                 "created_at": r["created_at"],
             }

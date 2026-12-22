@@ -240,3 +240,49 @@ CREATE TABLE IF NOT EXISTS svd_b12_f20_usage_invoices (
 );
 CREATE INDEX IF NOT EXISTS idx_b12_f20_invoices_entitlement
     ON svd_b12_f20_usage_invoices (tenant_id, entitlement_id, created_at DESC);
+
+-- Local backup object receipts are distinct from caller-supplied checksum checks.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_b12_f17_snapshot_tenant_identity
+    ON svd_b12_f17_backup_snapshots(id, tenant_id);
+CREATE TABLE IF NOT EXISTS svd_b12_f17_local_objects (
+    snapshot_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    object_directory_id TEXT NOT NULL,
+    storage_state TEXT NOT NULL CHECK(storage_state IN ('pending','stored')),
+    stored_at TEXT,
+    restore_directory_id TEXT,
+    restore_state TEXT CHECK(restore_state IS NULL OR restore_state IN ('pending','verified')),
+    restored_at TEXT,
+    FOREIGN KEY(snapshot_id, tenant_id) REFERENCES svd_b12_f17_backup_snapshots(id, tenant_id)
+);
+
+-- F19 durable review queue; no imported link is automatically downloaded.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_b12_f19_job_tenant_identity
+    ON svd_b12_f19_import_jobs(id, tenant_id);
+CREATE TABLE IF NOT EXISTS svd_b12_f19_import_items (
+    job_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    item_index INTEGER NOT NULL CHECK(item_index >= 0),
+    asset_url TEXT NOT NULL,
+    title TEXT,
+    review_status TEXT NOT NULL DEFAULT 'review_required' CHECK(review_status = 'review_required'),
+    PRIMARY KEY(job_id, tenant_id, item_index),
+    UNIQUE(job_id, tenant_id, asset_url),
+    FOREIGN KEY(job_id, tenant_id) REFERENCES svd_b12_f19_import_jobs(id, tenant_id) ON DELETE CASCADE
+);
+
+-- F20 fixed-point local draft accounting is explicitly isolated by UTC month.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_b12_f20_entitlement_tenant_identity
+    ON supervideodownloader_billing_entitlements_f20(id, tenant_id);
+CREATE TABLE IF NOT EXISTS svd_b12_f20_billing_periods (
+    entitlement_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    period_label TEXT NOT NULL,
+    consumed_units INTEGER NOT NULL CHECK(consumed_units >= 0),
+    quota_gb INTEGER NOT NULL CHECK(quota_gb > 0),
+    rate_cents_per_gb INTEGER NOT NULL CHECK(rate_cents_per_gb >= 0),
+    base_cents INTEGER NOT NULL CHECK(base_cents >= 0),
+    quoted_total_cents INTEGER NOT NULL CHECK(quoted_total_cents >= 0),
+    PRIMARY KEY(entitlement_id, tenant_id, period_label),
+    FOREIGN KEY(entitlement_id, tenant_id) REFERENCES supervideodownloader_billing_entitlements_f20(id, tenant_id)
+);
