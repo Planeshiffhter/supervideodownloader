@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -355,3 +357,86 @@ def test_scan_budget_rejects_oversized_input_without_creating_a_verdict(tmp_path
     assert (
         svc.scan_artifact(**args, artifact_bytes=b"short fixture")["verdict"] == "clean"
     )
+
+
+def test_stream_scan_classifies_a_real_file_in_bounded_reads(tmp_path, monkeypatch):
+    from core.prod_batch10 import f08_malware_quarantine as scanner_module
+
+    db, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "tenant-stream", "actor_id": "worker"}
+    _, scanner = svc.create_scanner(**identity, scanner_name="test scanner")
+    data = b"prefix-" + EICAR_MARKER + b"-suffix"
+    file = tmp_path / "artifact.bin"
+    file.write_bytes(data)
+    monkeypatch.setattr(scanner_module, "SCAN_CHUNK_BYTES", 5)
+    monkeypatch.setattr(scanner_module, "MAX_INLINE_SCAN_BYTES", 4)
+    args = dict(**identity, scanner_id=scanner["id"], artifact_name=file.name)
+    with pytest.raises(DomainValidationError) as inline:
+        svc.scan_artifact(**args, artifact_bytes=data)
+    assert inline.value.code == "SCAN_INPUT_TOO_LARGE"
+    for declared in (len(data) - 1, len(data) + 1):
+        with file.open("rb") as artifact:
+            with pytest.raises(DomainValidationError) as bad_length:
+                svc.scan_stream(**args, artifact=artifact, size_bytes=declared)
+        assert bad_length.value.code == "SCAN_LENGTH_MISMATCH"
+    with db.connect() as conn:
+        assert conn.execute(f"SELECT count(*) FROM {RECORDS_TABLE}").fetchone()[0] == 0
+    with file.open("rb") as artifact:
+        verdict = svc.scan_stream(**args, artifact=artifact, size_bytes=len(data))
+    assert verdict["verdict"] == "quarantined"
+    assert verdict["matched_rule"] == "eicar_test_signature"
+    assert verdict["artifact_sha256"] == sha256_hex(data)
+
+
+def test_stream_scan_rejects_a_policy_change_before_recording_verdict(tmp_path):
+    db, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "tenant-stream", "actor_id": "worker"}
+    _, scanner = svc.create_scanner(**identity, scanner_name="test scanner")
+
+    class ChangedPolicyStream(BytesIO):
+        def read(self, size=-1):
+            if self.tell() == 0:
+                svc.update_scanner(
+                    **identity,
+                    scanner_id=scanner["id"],
+                    expected_version=scanner["version"],
+                    status="paused",
+                )
+            return super().read(size)
+
+    with pytest.raises(OptimisticLockError):
+        svc.scan_stream(
+            **identity,
+            scanner_id=scanner["id"],
+            artifact_name="example.bin",
+            artifact=ChangedPolicyStream(b"example"),
+            size_bytes=7,
+        )
+    with db.connect() as conn:
+        assert conn.execute(f"SELECT count(*) FROM {RECORDS_TABLE}").fetchone()[0] == 0
+
+
+def test_scan_outbox_failure_does_not_commit_a_verdict_or_usage(tmp_path):
+    db, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "tenant-stream", "actor_id": "worker"}
+    _, scanner = svc.create_scanner(**identity, scanner_name="test scanner")
+    with db.connect() as conn:
+        conn.execute("""
+            CREATE TRIGGER fail_scan_outbox BEFORE INSERT ON svd_b10_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT, 'forced scan outbox failure'); END
+        """)
+    with pytest.raises(sqlite3.IntegrityError, match="forced scan outbox failure"):
+        svc.scan_artifact(
+            **identity,
+            scanner_id=scanner["id"],
+            artifact_name="example.bin",
+            artifact_bytes=b"example",
+        )
+    with db.connect() as conn:
+        assert conn.execute(f"SELECT count(*) FROM {RECORDS_TABLE}").fetchone()[0] == 0
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b10_usage_ledger WHERE operation = 'scan_artifact'"
+            ).fetchone()[0]
+            == 0
+        )
