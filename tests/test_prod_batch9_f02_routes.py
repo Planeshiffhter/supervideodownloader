@@ -9,9 +9,26 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from app.services.prod_auth_guard import SqliteAuthRepository
 from core.prod_batch9.f02_runtime import configure_f02
-from core.prod_batch9.f02_routes import FETCH_COLLECTION, FETCH_STATUS, FETCH_CANCEL
+from core.prod_batch9.f02_routes import (
+    FETCH_COLLECTION,
+    FETCH_STATUS,
+    FETCH_CANCEL,
+    FETCH_EVENTS,
+)
 from core.prod_batch9.f02_resumable_blake3 import ResumableBlake3FetcherService
 from core.prod_batch9.repositories import Batch9SqliteDatabase, blake2b_256_hex
+
+
+async def read_snapshot(response):
+    import asyncio
+    import json
+
+    async with asyncio.timeout(2):
+        while line := await response.content.readline():
+            if line.startswith(b"data: "):
+                return json.loads(line[6:])
+    raise AssertionError("No snapshot")
+
 
 BODY = {
     "source_url": "https://models.example.com/data.bin",
@@ -197,6 +214,10 @@ async def test_authenticated_queue_operator_worker_and_progress_share_database(
                 run_one(worker_service, **args, expected_version=job["version"])
             assert not calls
             return
+        stream = await client.get(
+            FETCH_EVENTS.format(fetch_id=job["id"]), headers=headers
+        )
+        assert await read_snapshot(stream) == job
         first = run_one(
             worker_service, **args, expected_version=job["version"], max_chunks=1
         )
@@ -206,6 +227,7 @@ async def test_authenticated_queue_operator_worker_and_progress_share_database(
             first["version"],
             4,
         )
+        assert await read_snapshot(stream) == current
         final = run_one(worker_service, **args, expected_version=current["version"])
         current = await (await client.get(detail, headers=headers)).json()
         assert (current["status"], current["version"], current["bytes_verified"]) == (
@@ -213,6 +235,78 @@ async def test_authenticated_queue_operator_worker_and_progress_share_database(
             final["version"],
             10,
         )
+        assert await read_snapshot(stream) == current
         assert "private_artifact" not in current
         assert (storage / final["private_artifact"]).read_bytes() == b"abcdefghij"
         assert calls == [(0, 4), (4, 4), (8, 2)]
+
+
+async def test_status_stream_snapshot_restart_cancel_and_revocation(
+    tmp_path, monkeypatch
+):
+    import asyncio
+    from core.prod_batch9 import f02_routes
+
+    monkeypatch.setenv("SVD_SIGNING_SECRET", "s" * 32)
+    monkeypatch.setenv("SVD_ENCRYPTION_KEY", "e" * 32)
+    monkeypatch.setattr(f02_routes, "_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(f02_routes, "_STREAM_SECONDS", 2)
+    database = tmp_path / "stream.db"
+    with closing(SqliteAuthRepository(database)) as auth:
+        key_id, token = auth.issue_api_key(
+            tenant_id="tenant", actor_id="operator", roles=["operator"]
+        )
+        _, foreign = auth.issue_api_key(
+            tenant_id="other", actor_id="other", roles=["viewer"]
+        )
+    headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": "stream-job"}
+    app = web.Application()
+    configure_f02(app, database)
+
+    async with TestClient(TestServer(app)) as client:
+        job = await (
+            await client.post(FETCH_COLLECTION, json=BODY, headers=headers)
+        ).json()
+        path = f02_routes.FETCH_EVENTS.format(fetch_id=job["id"])
+        assert (await client.get(path)).status == 401
+        assert (
+            await client.get(path, headers={"Authorization": f"Bearer {foreign}"})
+        ).status == 404
+        assert (await client.head(path, headers=headers)).status == 405
+        monkeypatch.setattr(f02_routes, "_STREAM_LIMIT", 1)
+        stream = await client.get(path, headers=headers)
+        assert stream.status == 200
+        assert stream.headers["Cache-Control"] == "no-store"
+        assert await read_snapshot(stream) == job
+        excess = await client.get(path, headers=headers)
+        assert excess.status == 429
+        assert excess.headers["Retry-After"] == "5"
+        await excess.read()
+        stream.close()
+        monkeypatch.setattr(f02_routes, "_STREAM_LIMIT", 32)
+        resumed = await client.get(path, headers=headers | {"Last-Event-ID": "1"})
+        assert await read_snapshot(resumed) == job
+        cancelled = await client.post(
+            FETCH_CANCEL.format(fetch_id=job["id"]),
+            json={"expected_version": job["version"]},
+            headers=headers,
+        )
+        assert await read_snapshot(resumed) == await cancelled.json()
+        await asyncio.wait_for(resumed.read(), timeout=1)
+
+        second = await (
+            await client.post(
+                FETCH_COLLECTION,
+                json=BODY,
+                headers=headers | {"Idempotency-Key": "second"},
+            )
+        ).json()
+        stream = await client.get(
+            f02_routes.FETCH_EVENTS.format(fetch_id=second["id"]), headers=headers
+        )
+        assert await read_snapshot(stream) == second
+        with closing(SqliteAuthRepository(database)) as auth:
+            auth.revoke_api_key(key_id)
+        tail = await asyncio.wait_for(stream.content.read(), timeout=1)
+        assert b"data:" not in tail
+        assert (await client.get(path, headers=headers)).status == 401

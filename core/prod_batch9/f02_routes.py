@@ -22,8 +22,12 @@ from core.prod_batch9.repositories import (
 FETCH_COLLECTION = "/api/v2/supervideodownloader/resumable-dataset-fetcher/fetches"
 FETCH_STATUS = FETCH_COLLECTION + "/{fetch_id}"
 FETCH_CANCEL = FETCH_STATUS + "/cancel"
+FETCH_EVENTS = FETCH_STATUS + "/events"
 MAX_JOB_CHUNKS = 65_536
 _LIST_LIMIT = 100
+_STREAM_LIMIT = 32
+_STREAM_SECONDS = 30
+_POLL_SECONDS = 0.5
 
 
 def _public_status(job: dict[str, Any]) -> dict[str, Any]:
@@ -81,6 +85,8 @@ async def _json_payload(request: web.Request) -> dict[str, Any]:
 def mount_fetch_routes(
     app: web.Application, guard: ProdAuthGuard, service: ResumableBlake3FetcherService
 ) -> None:
+    active_streams = 0
+
     async def queue(request: web.Request) -> web.Response:
         try:
             principal = guard.authenticate_request(request, required_role="operator")
@@ -164,6 +170,66 @@ def mount_fetch_routes(
             return _failure(error)
         return no_store_json(_public_status(job))
 
+    async def events(request: web.Request) -> web.StreamResponse:
+        """Bounded, reconnectable current-state snapshots, not an event history."""
+        nonlocal active_streams
+        try:
+            principal = guard.authenticate_request(request)
+            fetch_id = request.match_info["fetch_id"]
+            job = await asyncio.to_thread(
+                service.get_fetch_status,
+                tenant_id=principal.tenant_id,
+                fetch_id=fetch_id,
+            )
+        except (AuthGuardError, Batch9Error) as error:
+            return _failure(error)
+        if active_streams >= _STREAM_LIMIT:
+            response = no_store_json({"code": "STREAM_LIMIT"}, status=429)
+            response.headers["Retry-After"] = "5"
+            return response
+        active_streams += 1
+        response = web.StreamResponse(
+            headers={
+                "Content-Type": "text/event-stream",
+                "Cache-Control": "no-store",
+                "X-Accel-Buffering": "no",
+                "X-Content-Type-Options": "nosniff",
+            }
+        )
+        try:
+            await response.prepare(request)
+            previous_version = None
+            async with asyncio.timeout(_STREAM_SECONDS):
+                while True:
+                    # Recheck persisted credentials at every snapshot: an open
+                    # connection must not keep access after key/session revocation.
+                    guard.authenticate_request(
+                        request, target_tenant_id=principal.tenant_id
+                    )
+                    if previous_version != job["version"]:
+                        data = json.dumps(_public_status(job), separators=(",", ":"))
+                        await response.write(
+                            f"id: {job['version']}\nevent: snapshot\ndata: {data}\n\n".encode()
+                        )
+                        previous_version = job["version"]
+                    else:
+                        await response.write(b": heartbeat\n\n")
+                    if job["status"] in {"completed", "cancelled"}:
+                        break
+                    await asyncio.sleep(_POLL_SECONDS)
+                    job = await asyncio.to_thread(
+                        service.get_fetch_status,
+                        tenant_id=principal.tenant_id,
+                        fetch_id=fetch_id,
+                    )
+        except (AuthGuardError, Batch9Error, ConnectionError, TimeoutError):
+            # Once headers have been sent, terminate rather than disclose a
+            # private error or retry on behalf of a revoked principal.
+            pass
+        finally:
+            active_streams -= 1
+        return response
+
     async def cancel(request: web.Request) -> web.Response:
         try:
             principal = guard.authenticate_request(request, required_role="operator")
@@ -193,3 +259,4 @@ def mount_fetch_routes(
     app.router.add_get(FETCH_COLLECTION, list_jobs)
     app.router.add_get(FETCH_STATUS, status)
     app.router.add_post(FETCH_CANCEL, cancel)
+    app.router.add_get(FETCH_EVENTS, events, allow_head=False)
