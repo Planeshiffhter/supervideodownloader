@@ -216,13 +216,20 @@ An F02 checkpoint reports the ranges recorded for a job. After all ranges
 are checkpointed, the job is `verifying`, not `completed`. The internal
 F02 service takes the tenant, job version, and a binary stream opened by
 the trusted caller from its private artifact storage. It reads the entire
-stream and records completion only if the size and expected BLAKE2b-256
-digest match. Do not expose this operation as an arbitrary local-path API.
-For records written before this change, a legacy `completed` state without
-`verified_artifact_blake2b_256` is not proof; revalidate before release.
+stream and records completion only if the size and expected digest match.
+Queue requests supply exactly one of `expected_blake3` (BLAKE3-256) or the
+legacy `expected_blake2b_256` (BLAKE2b-256). Both are 64 hex characters.
+The installed, locked BLAKE3 binding is used for actual incremental
+artifact hashing; checkpoint hashes remain BLAKE2b-256 and SHA-256.
+The existing database TEXT column stores an algorithm tag `blake3:`
+before a BLAKE3 digest so old workers cannot accept it as their legacy
+digest. Do not run older workers on newly created BLAKE3 jobs. Existing
+untagged records and legacy idempotency hashes are unchanged. A completed
+record must contain its algorithm-specific verified artifact receipt;
+revalidate legacy records without receipts before release.
 
-This verifies the existing BLAKE2b-256 contract; it does not establish
-BLAKE3 compatibility or quarantine release policy.
+Do not expose verification as an arbitrary local-path API. The digest
+receipt does not prove quarantine release policy.
 
 ### Exercise F02 resume with an authorized HTTPS asset
 
@@ -268,8 +275,8 @@ to receive the current snapshot, not a historical replay. A revoked credential
 terminates the stream before the next snapshot. The stream never includes
 the source URL, artifact path or payload.
 Run the feature tests to exercise the local operator worker and TLS range
-adapter. The deployed scheduler, multi-stream transport, BLAKE3 migration
-and quarantine/release path still require separate verification.
+adapter. The deployed scheduler, multi-stream transport, versioned external
+contract and quarantine/release path still require separate verification.
 
 ### Verify hook and scanner persistence
 

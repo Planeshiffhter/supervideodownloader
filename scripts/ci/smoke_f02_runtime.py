@@ -1,6 +1,5 @@
 """Exercise the mounted F02 queue in an isolated composed process."""
 
-import hashlib
 import json
 import os
 from contextlib import closing
@@ -44,11 +43,10 @@ def main():
             # Creating the queue entry does not contact this fixture hostname.
             "source_url": "https://models.example.com/reference",
             "dataset_name": "fixture",
-            "total_bytes": 4,
-            "chunk_size_bytes": 4,
-            "expected_blake2b_256": hashlib.blake2b(
-                b"data", digest_size=32
-            ).hexdigest(),
+            "total_bytes": 3,
+            "chunk_size_bytes": 3,
+            # BLAKE3-256 of ASCII abc.
+            "expected_blake3": "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
         }
         with service(db, env, "--f02-api") as base:
             assert request(base, COLLECTION)[0] == 401
