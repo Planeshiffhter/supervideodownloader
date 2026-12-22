@@ -7,6 +7,7 @@ import json
 import secrets
 import sqlite3
 from typing import Any
+from contextlib import closing
 
 from core.prod_batch12.repositories import (
     Batch12SharedRepository,
@@ -21,7 +22,13 @@ from core.prod_batch12.repositories import (
     sha256_hex,
     utc_now_iso,
     validate_dag_acyclic,
-    validate_public_https_url,
+)
+
+from core.prod_batch12.f19_local_import import (
+    LOCAL_SOURCE,
+    normalize_items,
+    parse_export,
+    safe_asset_url,
 )
 
 F19_FEATURE_CODE = "R13-F19"
@@ -82,6 +89,8 @@ def _normalize_steps_dag(
         edges[step_id] = deps
         normalized.append({"id": step_id, "depends_on": deps})
 
+    if any(dep not in edges for deps in edges.values() for dep in deps):
+        raise DomainValidationError("Onboarding dependency refers to an unknown step.")
     topo_order = validate_dag_acyclic(edges, context="onboarding_steps")
     return normalized, topo_order
 
@@ -177,6 +186,10 @@ class OnboardingImporterService:
             "source_url": row["source_url"],
             "imported_count": int(row["imported_count"]),
             "job_status": row["job_status"],
+            "queue_status": "review_required"
+            if row["persisted_count"]
+            else "unverified_legacy",
+            "persisted_items_count": int(row["persisted_count"]),
             "attestation_hmac": row["attestation_hmac"],
             "created_at": row["created_at"],
         }
@@ -202,36 +215,38 @@ class OnboardingImporterService:
             "template_slug": slug,
             "steps_dag": normalized_dag,
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=tid,
-            scope="f19.create_onboarding",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            return hit.response
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=tid,
+                scope="f19.create_onboarding",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                return hit.response
 
-        onboarding_id = f"onb_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        stage = "created"
-        completed_steps: list[str] = []
-        status = "active"
-        version = 1
-        checksum = self._compute_onboarding_checksum(
-            onboarding_id=onboarding_id,
-            tenant_id=tid,
-            actor_id=aid,
-            workspace_name=ws_name,
-            template_slug=slug,
-            stage=stage,
-            steps_dag=normalized_dag,
-            completed_steps=completed_steps,
-            status=status,
-            version=version,
-            updated_at=now,
-        )
+            onboarding_id = f"onb_{secrets.token_hex(12)}"
+            now = utc_now_iso()
+            stage = "created"
+            completed_steps: list[str] = []
+            status = "active"
+            version = 1
+            checksum = self._compute_onboarding_checksum(
+                onboarding_id=onboarding_id,
+                tenant_id=tid,
+                actor_id=aid,
+                workspace_name=ws_name,
+                template_slug=slug,
+                stage=stage,
+                steps_dag=normalized_dag,
+                completed_steps=completed_steps,
+                status=status,
+                version=version,
+                updated_at=now,
+            )
 
-        with self._db.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO supervideodownloader_onboarding_progress_f19 (
@@ -257,61 +272,63 @@ class OnboardingImporterService:
                     now,
                 ),
             )
-            conn.commit()
 
-        result = {
-            "id": onboarding_id,
-            "tenant_id": tid,
-            "workspace_name": ws_name,
-            "template_slug": slug,
-            "stage": stage,
-            "steps_dag": normalized_dag,
-            "topo_order": topo_order,
-            "completed_steps": completed_steps,
-            "status": status,
-            "version": version,
-            "audit_checksum": checksum,
-            "created_at": now,
-            "updated_at": now,
-        }
-
-        self._shared.record_usage(
-            tenant_id=tid,
-            actor_id=aid,
-            feature_code=F19_FEATURE_CODE,
-            operation="create_onboarding",
-            units=1.0,
-            cost_micro_usd=0,
-            metadata={"onboarding_id": onboarding_id, "template_slug": slug},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tid,
-            event_type=F19_EVENT_TYPE,
-            source=F19_EVENT_SOURCE,
-            subject=f"onboarding/{onboarding_id}",
-            data={
-                "action": "onboarding.created",
-                "onboarding_id": onboarding_id,
+            result = {
+                "id": onboarding_id,
+                "tenant_id": tid,
                 "workspace_name": ws_name,
                 "template_slug": slug,
                 "stage": stage,
+                "steps_dag": normalized_dag,
+                "topo_order": topo_order,
+                "completed_steps": completed_steps,
+                "status": status,
                 "version": version,
-            },
-        )
-        self._shared.save_idempotency(
-            tenant_id=tid,
-            scope="f19.create_onboarding",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
-        )
-        self._circuit_breaker.record_success(tid)
-        return result
+                "audit_checksum": checksum,
+                "created_at": now,
+                "updated_at": now,
+            }
+
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tid,
+                actor_id=aid,
+                feature_code=F19_FEATURE_CODE,
+                operation="create_onboarding",
+                units=1.0,
+                cost_micro_usd=0,
+                metadata={"onboarding_id": onboarding_id, "template_slug": slug},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tid,
+                event_type=F19_EVENT_TYPE,
+                source=F19_EVENT_SOURCE,
+                subject=f"onboarding/{onboarding_id}",
+                data={
+                    "action": "onboarding.created",
+                    "onboarding_id": onboarding_id,
+                    "workspace_name": ws_name,
+                    "template_slug": slug,
+                    "stage": stage,
+                    "version": version,
+                },
+            )
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=tid,
+                scope="f19.create_onboarding",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=result,
+                status_code=201,
+            )
+            self._circuit_breaker.record_success(tid)
+            return result
 
     def list_onboardings(self, tenant_id: str) -> list[dict[str, Any]]:
         tid = self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_onboarding_progress_f19
@@ -325,7 +342,7 @@ class OnboardingImporterService:
     def get_onboarding(self, tenant_id: str, onboarding_id: str) -> dict[str, Any]:
         tid = self._guard(tenant_id)
         oid = _require_non_empty(onboarding_id, "onboarding_id")
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_onboarding_progress_f19
@@ -354,6 +371,8 @@ class OnboardingImporterService:
         aid = _require_non_empty(actor_id, "actor_id")
         oid = _require_non_empty(onboarding_id, "onboarding_id")
 
+        if type(expected_version) is not int or expected_version < 1:
+            raise DomainValidationError("Positive version required.")
         if stage is not None and stage not in VALID_STAGES:
             raise DomainValidationError(
                 f"Invalid stage '{stage}'. Must be one of {sorted(VALID_STAGES)}"
@@ -366,7 +385,8 @@ class OnboardingImporterService:
             new_status = _require_non_empty(status, "status")
 
         now = utc_now_iso()
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_onboarding_progress_f19
@@ -393,6 +413,31 @@ class OnboardingImporterService:
                 else json.loads(row["completed_steps_json"])
             )
             final_status = new_status if new_status is not None else row["status"]
+            if final_status not in {"active", "paused", "archived"}:
+                raise DomainValidationError("Invalid onboarding status.")
+            ordered_stages = ["created", "template_selected", "imported", "completed"]
+            if ordered_stages.index(final_stage) < ordered_stages.index(row["stage"]):
+                raise DomainValidationError("Onboarding stage cannot regress.")
+            done = set(final_completed)
+            deps = {step["id"]: set(step["depends_on"]) for step in steps_dag}
+            if (
+                len(done) != len(final_completed)
+                or not done <= deps.keys()
+                or any(not deps[step] <= done for step in done)
+            ):
+                raise DomainValidationError(
+                    "Completed steps must satisfy the template dependency graph."
+                )
+            if final_stage in {"imported", "completed"}:
+                if not conn.execute(
+                    """SELECT 1 FROM svd_b12_f19_import_items i JOIN svd_b12_f19_import_jobs j
+                       ON i.job_id=j.id AND i.tenant_id=j.tenant_id
+                       WHERE j.onboarding_id=? AND j.tenant_id=? LIMIT 1""",
+                    (oid, tid),
+                ).fetchone():
+                    raise DomainValidationError("A persisted review queue is required.")
+            if final_stage == "completed" and done != deps.keys():
+                raise DomainValidationError("Template steps are not complete.")
             next_version = current_version + 1
             checksum = self._compute_onboarding_checksum(
                 onboarding_id=oid,
@@ -453,37 +498,38 @@ class OnboardingImporterService:
                 """,
                 (tid, oid),
             ).fetchone()
-            conn.commit()
 
-        result = self._row_to_onboarding(updated_row)
-        self._shared.record_usage(
-            tenant_id=tid,
-            actor_id=aid,
-            feature_code=F19_FEATURE_CODE,
-            operation="update_onboarding",
-            units=1.0,
-            cost_micro_usd=0,
-            metadata={
-                "onboarding_id": oid,
-                "stage": final_stage,
-                "version": next_version,
-            },
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tid,
-            event_type=F19_EVENT_TYPE,
-            source=F19_EVENT_SOURCE,
-            subject=f"onboarding/{oid}",
-            data={
-                "action": "onboarding.updated",
-                "onboarding_id": oid,
-                "stage": final_stage,
-                "status": final_status,
-                "version": next_version,
-            },
-        )
-        self._circuit_breaker.record_success(tid)
-        return result
+            result = self._row_to_onboarding(updated_row)
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tid,
+                actor_id=aid,
+                feature_code=F19_FEATURE_CODE,
+                operation="update_onboarding",
+                units=1.0,
+                cost_micro_usd=0,
+                metadata={
+                    "onboarding_id": oid,
+                    "stage": final_stage,
+                    "version": next_version,
+                },
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tid,
+                event_type=F19_EVENT_TYPE,
+                source=F19_EVENT_SOURCE,
+                subject=f"onboarding/{oid}",
+                data={
+                    "action": "onboarding.updated",
+                    "onboarding_id": oid,
+                    "stage": final_stage,
+                    "status": final_status,
+                    "version": next_version,
+                },
+            )
+            self._circuit_breaker.record_success(tid)
+            return result
 
     def delete_onboarding(
         self,
@@ -497,7 +543,8 @@ class OnboardingImporterService:
         aid = _require_non_empty(actor_id, "actor_id")
         oid = _require_non_empty(onboarding_id, "onboarding_id")
 
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT id, version FROM supervideodownloader_onboarding_progress_f19
@@ -535,36 +582,37 @@ class OnboardingImporterService:
                     f"Onboarding '{oid}' version conflict during delete",
                     current_version=latest_version,
                 )
-            conn.commit()
 
-        result = {
-            "deleted": True,
-            "id": oid,
-            "tenant_id": tid,
-            "previous_version": current_version,
-        }
-        self._shared.record_usage(
-            tenant_id=tid,
-            actor_id=aid,
-            feature_code=F19_FEATURE_CODE,
-            operation="delete_onboarding",
-            units=1.0,
-            cost_micro_usd=0,
-            metadata={"onboarding_id": oid},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tid,
-            event_type=F19_EVENT_TYPE,
-            source=F19_EVENT_SOURCE,
-            subject=f"onboarding/{oid}",
-            data={
-                "action": "onboarding.deleted",
-                "onboarding_id": oid,
+            result = {
+                "deleted": True,
+                "id": oid,
+                "tenant_id": tid,
                 "previous_version": current_version,
-            },
-        )
-        self._circuit_breaker.record_success(tid)
-        return result
+            }
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tid,
+                actor_id=aid,
+                feature_code=F19_FEATURE_CODE,
+                operation="delete_onboarding",
+                units=1.0,
+                cost_micro_usd=0,
+                metadata={"onboarding_id": oid},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tid,
+                event_type=F19_EVENT_TYPE,
+                source=F19_EVENT_SOURCE,
+                subject=f"onboarding/{oid}",
+                data={
+                    "action": "onboarding.deleted",
+                    "onboarding_id": oid,
+                    "previous_version": current_version,
+                },
+            )
+            self._circuit_breaker.record_success(tid)
+            return result
 
     def run_import_job(
         self,
@@ -576,6 +624,7 @@ class OnboardingImporterService:
         source_url: str,
         items: list[dict[str, Any]],
         idempotency_key: str | None = None,
+        _local_export: bool = False,
     ) -> dict[str, Any]:
         tid = self._guard(tenant_id)
         aid = _require_non_empty(actor_id, "actor_id")
@@ -585,21 +634,12 @@ class OnboardingImporterService:
             raise DomainValidationError(
                 f"Invalid source_format '{source_format}'. Must be one of {sorted(VALID_SOURCE_FORMATS)}"
             )
-        safe_source_url = validate_public_https_url(source_url, field_name="source_url")
-
-        if not isinstance(items, list):
-            raise DomainValidationError("items must be a list of dicts")
-        normalized_items: list[dict[str, Any]] = []
-        for idx, item in enumerate(items):
-            if not isinstance(item, dict):
-                raise DomainValidationError(f"items[{idx}] must be a dict")
-            raw_url = item.get("url", "")
-            safe_item_url = validate_public_https_url(
-                raw_url, field_name=f"items[{idx}].url"
-            )
-            cleaned = dict(item)
-            cleaned["url"] = safe_item_url
-            normalized_items.append(cleaned)
+        safe_source_url = (
+            LOCAL_SOURCE
+            if _local_export and source_url == LOCAL_SOURCE
+            else safe_asset_url(source_url, "source_url")
+        )
+        normalized_items = normalize_items(items)
 
         req_payload = {
             "onboarding_id": oid,
@@ -607,37 +647,41 @@ class OnboardingImporterService:
             "source_url": safe_source_url,
             "items": normalized_items,
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=tid,
-            scope="f19.run_import_job",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            return hit.response
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=tid,
+                scope="f19.run_import_job",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                replay = dict(hit.response)
+                self._read_import_items(conn, tid, replay["id"])
+                return replay
 
-        job_id = f"imp_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        imported_count = len(normalized_items)
-        job_status = "completed"
-        items_digest = sha256_hex(canonical_json(normalized_items).encode("utf-8"))
-        attestation_payload = {
-            "id": job_id,
-            "onboarding_id": oid,
-            "tenant_id": tid,
-            "source_format": source_format,
-            "source_url": safe_source_url,
-            "imported_count": imported_count,
-            "items_sha256": items_digest,
-            "job_status": job_status,
-            "created_at": now,
-        }
-        attestation_hmac = hmac_sha256_hex(
-            self._signing_secret, canonical_json(attestation_payload)
-        )
+            job_id = f"imp_{secrets.token_hex(12)}"
+            now = utc_now_iso()
+            imported_count = len(normalized_items)
+            job_status = "completed"
+            items_digest = sha256_hex(canonical_json(normalized_items).encode("utf-8"))
+            attestation_payload = {
+                "id": job_id,
+                "onboarding_id": oid,
+                "tenant_id": tid,
+                "source_format": source_format,
+                "source_url": safe_source_url,
+                "imported_count": imported_count,
+                "items_sha256": items_digest,
+                "job_status": job_status,
+                "created_at": now,
+            }
+            attestation_hmac = hmac_sha256_hex(
+                self._signing_secret, canonical_json(attestation_payload)
+            )
 
-        advanced_stage = False
-        with self._db.connect() as conn:
+            advanced_stage = False
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_onboarding_progress_f19
@@ -650,6 +694,8 @@ class OnboardingImporterService:
                     f"Onboarding '{oid}' not found for tenant '{tid}'"
                 )
 
+            if row["status"] != "active" or row["stage"] == "completed":
+                raise DomainValidationError("Onboarding is not accepting imports.")
             conn.execute(
                 """
                 INSERT INTO svd_b12_f19_import_jobs (
@@ -669,6 +715,14 @@ class OnboardingImporterService:
                     attestation_hmac,
                     now,
                 ),
+            )
+
+            conn.executemany(
+                "INSERT INTO svd_b12_f19_import_items(job_id,tenant_id,item_index,asset_url,title) VALUES (?,?,?,?,?)",
+                [
+                    (job_id, tid, index, item["url"], item.get("title"))
+                    for index, item in enumerate(normalized_items)
+                ],
             )
 
             if row["stage"] in {"created", "template_selected"}:
@@ -709,69 +763,146 @@ class OnboardingImporterService:
                     ),
                 )
                 advanced_stage = True
-            conn.commit()
 
-        result = {
-            "id": job_id,
-            "onboarding_id": oid,
-            "tenant_id": tid,
-            "source_format": source_format,
-            "source_url": safe_source_url,
-            "imported_count": imported_count,
-            "job_status": job_status,
-            "attestation_hmac": attestation_hmac,
-            "created_at": now,
-        }
+            result = {
+                "id": job_id,
+                "onboarding_id": oid,
+                "tenant_id": tid,
+                "source_format": source_format,
+                "source_url": safe_source_url,
+                "imported_count": imported_count,
+                "job_status": job_status,
+                "queue_status": "review_required",
+                "attestation_hmac": attestation_hmac,
+                "created_at": now,
+            }
 
-        self._shared.record_usage(
-            tenant_id=tid,
-            actor_id=aid,
-            feature_code=F19_FEATURE_CODE,
-            operation="run_import_job",
-            units=float(max(1, imported_count)),
-            cost_micro_usd=0,
-            metadata={
-                "onboarding_id": oid,
-                "job_id": job_id,
-                "source_format": source_format,
-                "imported_count": imported_count,
-            },
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tid,
-            event_type=F19_EVENT_TYPE,
-            source=F19_EVENT_SOURCE,
-            subject=f"onboarding/{oid}/import/{job_id}",
-            data={
-                "action": "import_job.completed",
-                "onboarding_id": oid,
-                "job_id": job_id,
-                "source_format": source_format,
-                "imported_count": imported_count,
-                "advanced_stage": advanced_stage,
-            },
-        )
-        self._shared.save_idempotency(
-            tenant_id=tid,
-            scope="f19.run_import_job",
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tid,
+                actor_id=aid,
+                feature_code=F19_FEATURE_CODE,
+                operation="run_import_job",
+                units=float(max(1, imported_count)),
+                cost_micro_usd=0,
+                metadata={
+                    "onboarding_id": oid,
+                    "job_id": job_id,
+                    "source_format": source_format,
+                    "imported_count": imported_count,
+                },
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tid,
+                event_type=F19_EVENT_TYPE,
+                source=F19_EVENT_SOURCE,
+                subject=f"onboarding/{oid}/import/{job_id}",
+                data={
+                    "action": "import_job.completed",
+                    "onboarding_id": oid,
+                    "job_id": job_id,
+                    "source_format": source_format,
+                    "imported_count": imported_count,
+                    "advanced_stage": advanced_stage,
+                },
+            )
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=tid,
+                scope="f19.run_import_job",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=result,
+                status_code=201,
+            )
+            self._circuit_breaker.record_success(tid)
+            return result
+
+    def import_local_export(
+        self, tenant_id, actor_id, onboarding_id, *, source_format, raw, idempotency_key
+    ):
+        return self.run_import_job(
+            tenant_id,
+            actor_id,
+            onboarding_id,
+            source_format=source_format,
+            source_url=LOCAL_SOURCE,
+            items=parse_export(raw, source_format),
             idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
+            _local_export=True,
         )
-        self._circuit_breaker.record_success(tid)
-        return result
+
+    def _read_import_items(self, conn, tid, job_id):
+        job = conn.execute(
+            "SELECT * FROM svd_b12_f19_import_jobs WHERE tenant_id=? AND id=?",
+            (tid, job_id),
+        ).fetchone()
+        if job is None:
+            raise ResourceNotFoundError("Import job not found.")
+        rows = [
+            dict(row)
+            for row in conn.execute(
+                """SELECT item_index,asset_url,title,review_status FROM svd_b12_f19_import_items
+               WHERE tenant_id=? AND job_id=? ORDER BY item_index""",
+                (tid, job_id),
+            ).fetchall()
+        ]
+        if (
+            not rows
+            or len(rows) != job["imported_count"]
+            or [r["item_index"] for r in rows] != list(range(len(rows)))
+        ):
+            raise DomainValidationError("Import review queue is absent or incomplete.")
+        normalized = normalize_items(
+            [
+                {
+                    "url": row["asset_url"],
+                    **({"title": row["title"]} if row["title"] else {}),
+                }
+                for row in rows
+            ]
+        )
+        attestation = {
+            k: job[k]
+            for k in (
+                "id",
+                "onboarding_id",
+                "tenant_id",
+                "source_format",
+                "source_url",
+                "imported_count",
+                "job_status",
+                "created_at",
+            )
+        }
+        attestation["items_sha256"] = sha256_hex(canonical_json(normalized).encode())
+        if len(normalized) != len(rows) or not hmac.compare_digest(
+            hmac_sha256_hex(self._signing_secret, canonical_json(attestation)),
+            job["attestation_hmac"],
+        ):
+            raise DomainValidationError(
+                "Import review queue attestation does not verify."
+            )
+        return rows
+
+    def list_import_items(self, tenant_id: str, job_id: str) -> list[dict[str, Any]]:
+        tid = self._guard(tenant_id)
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN")
+            return self._read_import_items(conn, tid, job_id)
 
     def list_import_jobs(
         self, tenant_id: str, onboarding_id: str | None = None
     ) -> list[dict[str, Any]]:
         tid = self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             if onboarding_id is not None:
                 oid = _require_non_empty(onboarding_id, "onboarding_id")
                 rows = conn.execute(
                     """
-                    SELECT * FROM svd_b12_f19_import_jobs
+                    SELECT j.*, (SELECT count(*) FROM svd_b12_f19_import_items i WHERE i.job_id=j.id AND i.tenant_id=j.tenant_id) AS persisted_count
+                    FROM svd_b12_f19_import_jobs j
                     WHERE tenant_id = ? AND onboarding_id = ?
                     ORDER BY created_at DESC, id DESC
                     """,
@@ -780,7 +911,8 @@ class OnboardingImporterService:
             else:
                 rows = conn.execute(
                     """
-                    SELECT * FROM svd_b12_f19_import_jobs
+                    SELECT j.*, (SELECT count(*) FROM svd_b12_f19_import_items i WHERE i.job_id=j.id AND i.tenant_id=j.tenant_id) AS persisted_count
+                    FROM svd_b12_f19_import_jobs j
                     WHERE tenant_id = ?
                     ORDER BY created_at DESC, id DESC
                     """,

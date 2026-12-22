@@ -431,3 +431,144 @@ def test_rate_limiter_circuit_breaker_ledger_and_cloudevents(
     rl_service.list_onboardings("tenant-rl")
     with pytest.raises(RateLimitExceededError):
         rl_service.list_onboardings("tenant-rl")
+
+
+def test_import_persists_review_items_and_steps_cannot_be_fabricated(env):
+    db, svc, _, _ = env
+    onb = svc.create_onboarding(
+        "tenant-a", "actor", workspace_name="Fixture", template_slug="starter"
+    )
+    with pytest.raises(DomainValidationError, match="persisted review queue"):
+        svc.update_onboarding(
+            "tenant-a",
+            "actor",
+            onb["id"],
+            expected_version=1,
+            stage="completed",
+            completed_steps=["select_template", "import_queue", "verify_ready"],
+        )
+    with pytest.raises(DomainValidationError, match="dependency graph"):
+        svc.update_onboarding(
+            "tenant-a",
+            "actor",
+            onb["id"],
+            expected_version=1,
+            completed_steps=["verify_ready"],
+        )
+    result = svc.import_local_export(
+        "tenant-a",
+        "actor",
+        onb["id"],
+        source_format="idm_csv",
+        raw=b"URL,Title\nhttps://example.com/a,A\nhttps://example.com/a,Duplicate\nhttps://example.com/b,B\n",
+        idempotency_key="local",
+    )
+    assert result["queue_status"] == "review_required"
+    assert result["imported_count"] == 2
+    assert svc.list_import_items("tenant-a", result["id"]) == [
+        {
+            "item_index": 0,
+            "asset_url": "https://example.com/a",
+            "title": "A",
+            "review_status": "review_required",
+        },
+        {
+            "item_index": 1,
+            "asset_url": "https://example.com/b",
+            "title": "B",
+            "review_status": "review_required",
+        },
+    ]
+    reopened = OnboardingImporterService(
+        Batch12SqliteDatabase(db.db_path), signing_secret=SIGNING_SECRET
+    )
+    assert reopened.list_import_jobs("tenant-a")[0]["persisted_items_count"] == 2
+    with pytest.raises(ResourceNotFoundError):
+        reopened.list_import_items("tenant-b", result["id"])
+    assert (
+        reopened.import_local_export(
+            "tenant-a",
+            "actor",
+            onb["id"],
+            source_format="idm_csv",
+            raw=b"URL,Title\nhttps://example.com/a,A\nhttps://example.com/b,B\n",
+            idempotency_key="local",
+        )
+        == result
+    )
+
+
+def test_import_job_outbox_failure_rolls_back_queue_and_stage(env):
+    import sqlite3
+    from contextlib import closing
+    from concurrent.futures import ThreadPoolExecutor
+
+    db, svc, _, _ = env
+    onb = svc.create_onboarding(
+        "tenant-a", "actor", workspace_name="Fixture", template_slug="starter"
+    )
+
+    def run():
+        return svc.run_import_job(
+            "tenant-a",
+            "actor",
+            onb["id"],
+            source_format="aria2_txt",
+            source_url="https://example.com/list",
+            items=[{"url": "https://example.com/asset"}],
+            idempotency_key="once",
+        )
+
+    with closing(db.connect()) as conn, conn:
+        conn.execute(
+            "CREATE TRIGGER stop_import BEFORE INSERT ON svd_b12_cloudevents_outbox BEGIN SELECT RAISE(ABORT,'fixture rollback'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        run()
+    assert svc.list_import_jobs("tenant-a") == []
+    assert svc.get_onboarding("tenant-a", onb["id"])["stage"] == "created"
+    with closing(db.connect()) as conn, conn:
+        assert (
+            conn.execute("SELECT count(*) FROM svd_b12_f19_import_items").fetchone()[0]
+            == 0
+        )
+        conn.execute("DROP TRIGGER stop_import")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: run(), range(2)))
+    assert results[0] == results[1]
+    assert len(svc.list_import_items("tenant-a", results[0]["id"])) == 1
+
+
+def test_import_queue_attestation_rejects_changed_item(env):
+    from contextlib import closing
+
+    db, svc, _, _ = env
+    onb = svc.create_onboarding(
+        "tenant-a", "actor", workspace_name="Fixture", template_slug="starter"
+    )
+    job = svc.run_import_job(
+        "tenant-a",
+        "actor",
+        onb["id"],
+        source_format="aria2_txt",
+        source_url="https://example.com/list",
+        items=[{"url": "https://example.com/a"}],
+        idempotency_key="once",
+    )
+    with closing(db.connect()) as conn, conn:
+        conn.execute(
+            "UPDATE svd_b12_f19_import_items SET asset_url='https://example.com/changed' WHERE job_id=?",
+            (job["id"],),
+        )
+    with pytest.raises(DomainValidationError, match="attestation"):
+        svc.list_import_items("tenant-a", job["id"])
+    with pytest.raises(DomainValidationError, match="attestation"):
+        svc.run_import_job(
+            "tenant-a",
+            "actor",
+            onb["id"],
+            source_format="aria2_txt",
+            source_url="https://example.com/list",
+            items=[{"url": "https://example.com/a"}],
+            idempotency_key="once",
+        )
