@@ -608,9 +608,8 @@ class BillingUsageMeteringService:
             )
             return result
 
-    def preview_transfer_bytes(self, tenant_id: str, period_label: str):
-        """Read actual local F02 checkpoint bytes, never create an invoice."""
-        self._guard(tenant_id)
+    @staticmethod
+    def _period_bounds(period_label: str) -> tuple[str, str]:
         if not isinstance(period_label, str) or not re.fullmatch(
             r"[0-9]{4}-(0[1-9]|1[0-2])", period_label
         ):
@@ -624,34 +623,53 @@ class BillingUsageMeteringService:
             )
         except ValueError as error:
             raise DomainValidationError("Invalid billing period.") from error
-        total = entries = 0
-        with closing(self._db.connect()) as conn, conn:
+        return start.isoformat(), end.isoformat()
+
+    def preview_transfer_bytes(self, tenant_id: str, period_label: str):
+        """Read separate F02 checkpoints and F01 verified held sizes, not charges."""
+        self._guard(tenant_id)
+        start, end = self._period_bounds(period_label)
+        totals = {}
+        with closing(self._db.connect()) as conn:
             conn.execute("BEGIN")
             if not conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='svd_b9_usage_ledger'"
             ).fetchone():
-                raise DomainValidationError("F02 usage source is unavailable.")
-            for row in conn.execute(
-                """SELECT units FROM svd_b9_usage_ledger WHERE tenant_id=?
-                   AND feature_id='R13-F02' AND operation='checkpoint_chunk' AND unit_kind='bytes'
-                   AND created_at>=? AND created_at<?""",
-                (tenant_id, start.isoformat(), end.isoformat()),
+                raise DomainValidationError("Transfer usage source is unavailable.")
+            for feature, operation, max_bytes in (
+                ("R13-F02", "checkpoint_chunk", 8 * 1024**2),
+                ("R13-F01", "verified_held_artifact", 256 * 1024**2),
             ):
-                value = row["units"]
-                if (
-                    not isinstance(value, (int, float))
-                    or not math.isfinite(value)
-                    or not 0 <= value <= 8 * 1024 * 1024
-                    or int(value) != value
+                total = entries = 0
+                for row in conn.execute(
+                    """SELECT units FROM svd_b9_usage_ledger WHERE tenant_id=?
+                       AND feature_id=? AND operation=? AND unit_kind='bytes'
+                       AND created_at>=? AND created_at<?""",
+                    (tenant_id, feature, operation, start, end),
                 ):
-                    raise DomainValidationError("Invalid transfer usage source record.")
-                total += int(value)
-                entries += 1
+                    value = row["units"]
+                    if (
+                        not isinstance(value, (int, float))
+                        or not math.isfinite(value)
+                        or not 1 <= value <= max_bytes
+                        or int(value) != value
+                    ):
+                        raise DomainValidationError(
+                            "Invalid transfer usage source record."
+                        )
+                    total += int(value)
+                    entries += 1
+                totals[feature] = total, entries
         return {
             "period_label": period_label,
             "source_feature": "R13-F02",
-            "checkpoint_bytes": total,
-            "entries": entries,
+            "checkpoint_bytes": totals["R13-F02"][0],
+            "entries": totals["R13-F02"][1],
+            "held_artifacts": {
+                "source_feature": "R13-F01",
+                "verified_bytes": totals["R13-F01"][0],
+                "entries": totals["R13-F01"][1],
+            },
             "billing_authoritative": False,
             "invoice_created": False,
         }
@@ -659,6 +677,7 @@ class BillingUsageMeteringService:
     def period_summary(self, tenant_id: str, entitlement_id: str, period_label: str):
         """Read the advisory period total; no new usage or charge is created."""
         self._guard(tenant_id)
+        self._period_bounds(period_label)
         with closing(self._db.connect()) as conn:
             row = conn.execute(
                 """SELECT * FROM svd_b12_f20_billing_periods

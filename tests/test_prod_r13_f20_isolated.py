@@ -191,9 +191,28 @@ def test_transfer_preview_reads_only_actual_checkpoint_byte_units(tmp_path):
             units=units,
             unit_kind=kind,
         )
+    for tenant, units in (("tenant", 13), ("other", 777)):
+        source.record_usage(
+            tenant_id=tenant,
+            actor_id="operator",
+            feature_id="R13-F01",
+            resource_id="fixture",
+            operation="verified_held_artifact",
+            unit_kind="bytes",
+            units=units,
+        )
     month = datetime.now(UTC).strftime("%Y-%m")
     result = svc.preview_transfer_bytes("tenant", month)
     assert result["checkpoint_bytes"] == 10 and result["entries"] == 2
+    assert result["held_artifacts"] == {
+        "source_feature": "R13-F01",
+        "verified_bytes": 13,
+        "entries": 1,
+    }
+    assert (
+        svc.preview_transfer_bytes("other", month)["held_artifacts"]["verified_bytes"]
+        == 777
+    )
     assert (
         result["billing_authoritative"] is False and result["invoice_created"] is False
     )
