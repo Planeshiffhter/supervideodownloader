@@ -85,11 +85,17 @@ def _validate_embedding(
 
 
 _PRIVATE_FETCH_ID = re.compile(r"f02_[0-9a-f]{24}(?:\.part)?", re.IGNORECASE)
+_PRIVATE_TRANSFER_ID = re.compile(
+    r"(?:f01_tx_[0-9a-f]{16}(?:\.bin)?|\.f01_tx_[0-9a-f]{16}\.pending)", re.IGNORECASE
+)
+_SHA256_ID = re.compile(r"[0-9a-f]{64}", re.IGNORECASE)
 _ARTIFACT_KEYS = frozenset(
     {
         "artifact_id",
         "artifact_name",
         "artifact_sha256",
+        "verified_artifact_sha256",
+        "artifact_digest",
         "fetch_id",
         "transfer_id",
         "private_artifact",
@@ -109,24 +115,47 @@ def _held_artifact(
     """
     if (
         _PRIVATE_FETCH_ID.fullmatch(external_id)
+        or _PRIVATE_TRANSFER_ID.fullmatch(external_id)
         or _ARTIFACT_KEYS.intersection(metadata)
         or metadata.get("source_kind", "workspace") != "workspace"
         or metadata.get("source_feature") in ("R13-F01", "R13-F02", "R13-F08")
     ):
         return True
-    # Standalone feature builds lack the scanner catalog. In a composed build
-    # even a generic ID equal to a known scanned artifact name/hash is held.
+    # Before any scan, a known F01/F02 digest is already held. Query only
+    # fixed, tenant-scoped catalog tables; standalone builds may lack them.
+    digest = external_id.lower() if _SHA256_ID.fullmatch(external_id) else None
+    if digest is not None:
+        for table, field in (
+            ("supervideodownloader_core_f01_state_f01", "$.artifact_sha256"),
+            ("supervideodownloader_core_f02_state_f02", "$.verified_artifact_sha256"),
+        ):
+            if (
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    (table,),
+                ).fetchone()
+                and conn.execute(
+                    f"""SELECT 1 FROM {table} WHERE tenant_id=?
+                    AND lower(CASE WHEN json_valid(payload_json)
+                    THEN json_extract(payload_json, ?) END)=? LIMIT 1""",
+                    (tenant, field, digest),
+                ).fetchone()
+            ):
+                return True
+    # Scanner receipts, including clean receipts, never confer release authority.
     if conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='svd_b10_f08_quarantine_records'"
     ).fetchone():
         return (
             conn.execute(
                 """SELECT 1 FROM svd_b10_f08_quarantine_records
-               WHERE tenant_id=? AND (artifact_name=? OR artifact_sha256=?) LIMIT 1""",
-                (tenant, external_id, external_id),
+               WHERE tenant_id=? AND (artifact_name=? OR artifact_sha256=?
+               OR (? IS NOT NULL AND lower(artifact_sha256)=?)) LIMIT 1""",
+                (tenant, external_id, external_id, digest, digest),
             ).fetchone()
             is not None
         )
+
     return False
 
 

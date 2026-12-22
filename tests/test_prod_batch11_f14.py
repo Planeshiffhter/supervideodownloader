@@ -565,6 +565,9 @@ def test_held_artifact_refused_and_legacy_result_hidden_atomically(tmp_path):
     legacy = svc.index_document(*args, **fields)
     for changes in (
         {"external_doc_id": "f02_" + "a" * 24},
+        {"external_doc_id": "f01_tx_" + "b" * 16},
+        {"external_doc_id": "f01_tx_" + "b" * 16 + ".bin"},
+        {"external_doc_id": ".f01_tx_" + "b" * 16 + ".pending"},
         {"metadata": {"source_kind": "transfer_artifact"}},
         {"metadata": {"fetch_id": "unknown", "release_status": "released"}},
     ):
@@ -695,3 +698,56 @@ async def test_mounted_search_auth_and_declared_provenance(tmp_path, monkeypatch
                 headers={"Authorization": f"Bearer {foreign}"},
             )
         ).status == 404
+
+
+def test_known_transfer_digests_are_held_before_scan(tmp_path):
+    import json
+    from core.prod_batch9.repositories import Batch9SqliteDatabase
+
+    svc, db, _ = _make_service(tmp_path)
+    Batch9SqliteDatabase(
+        db.db_path, signing_secret=SIGNING_SECRET, encryption_key="fixture"
+    )
+    chk = svc.create_checkpoint("tenant", "operator", index_name="workspace")
+    args = ("tenant", "operator", chk["id"])
+    first, second = "a" * 64, "b" * 64
+    fields = dict(title="fixture", body_text="fixture", embedding=[1, 0, 0, 0])
+    for index, digest in enumerate((first, second)):
+        svc.index_document(
+            *args,
+            external_doc_id=digest.upper(),
+            idempotency_key=f"legacy-{index}",
+            **fields,
+        )
+    with db.connect() as conn:
+        conn.execute(
+            """INSERT INTO supervideodownloader_core_f01_state_f01
+            (id,tenant_id,target_url,dag_nodes_json,dag_edges_json,topo_order_json,status,payload_json,audit_checksum,created_at,updated_at)
+            VALUES ('f01-fixture','tenant','https://example.com','[]','[]','[]','completed',?,'fixture','fixture','fixture')""",
+            (json.dumps({"artifact_sha256": first}),),
+        )
+        conn.execute(
+            """INSERT INTO supervideodownloader_core_f02_state_f02
+            (id,tenant_id,source_url,dataset_name,total_bytes,chunk_size_bytes,expected_blake2b_256,status,payload_json,audit_checksum,created_at,updated_at)
+            VALUES ('f02-fixture','tenant','https://example.com','fixture',1,1,'fixture','completed',?,'fixture','fixture','fixture')""",
+            (json.dumps({"verified_artifact_sha256": second}),),
+        )
+    for index, digest in enumerate((first, second)):
+        with pytest.raises(DomainValidationError) as held:
+            svc.index_document(
+                *args,
+                external_doc_id=digest.upper(),
+                idempotency_key=f"legacy-{index}",
+                **fields,
+            )
+        assert held.value.code == "ARTIFACT_HELD"
+    assert (
+        svc.hybrid_search(*args, query_text="fixture", query_embedding=[1, 0, 0, 0])[
+            "results"
+        ]
+        == []
+    )
+    other = svc.create_checkpoint("other", "operator", index_name="workspace")
+    assert svc.index_document(
+        "other", "operator", other["id"], external_doc_id=first.upper(), **fields
+    )["id"]
