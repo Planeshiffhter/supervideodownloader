@@ -23,6 +23,7 @@ def create_application(
     f01_console: bool = False,
     f02_api: bool = False,
     f14_search: bool = False,
+    f11_usage: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -66,4 +67,14 @@ def create_application(
                 "The F14 search API requires a build containing the F14 feature."
             ) from error
         configure_f14(app, database)
+    if f11_usage:
+        try:
+            from core.prod_batch11.f11_runtime import configure_f11
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch11.f11_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F11 usage API requires a build containing the F11 feature."
+            ) from error
+        configure_f11(app, database)
     return app

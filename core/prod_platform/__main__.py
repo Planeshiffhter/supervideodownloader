@@ -29,6 +29,9 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--f14-search", action="store_true", help="Mount the F14 workspace search API"
     )
+    serve.add_argument(
+        "--f11-usage", action="store_true", help="Mount the F11 read-only usage API"
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -48,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
                 f01_console=args.f01_console,
                 f02_api=args.f02_api,
                 f14_search=args.f14_search,
+                f11_usage=args.f11_usage,
             )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)

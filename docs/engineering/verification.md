@@ -322,3 +322,20 @@ Run `python -m scripts.ci.smoke_f14_runtime` with F14 and F08 installed
 to verify the actual listener, search visibility, tenant isolation and
 legacy index filtering. This does not test a production Meilisearch
 deployment, a release workflow, or the P95 ranking target.
+
+### F11 usage in the shared listener
+
+With F11 installed, add `--f11-usage` to the common `serve` command.
+It can run alongside F01, F02 and F14. Startup applies the foundation
+migrations before mounting tenant-authenticated read-only usage reporting.
+Query
+`/api/v2/supervideodownloader/r07-telemetry-error-usage-metering-hook/transfer-usage`
+with explicit UTC `start_date` and exclusive `end_date` (maximum 31 days).
+Reports summarize persisted source ledgers and queued workflow receipts;
+they are not billing authority, and no new charge is created by reading.
+A requested but missing feature fails startup instead of exposing health only.
+
+With F01, F02, F11 and F14 installed together, run
+`python -m scripts.ci.smoke_shared_runtime`. It checks one real listener,
+persisted queue/usage, workspace search, restart, and credential revocation
+across all four mounted HTTP surfaces using isolated fixture data.
