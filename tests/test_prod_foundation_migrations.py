@@ -120,3 +120,60 @@ def test_missing_migrations_do_not_create_empty_database(
     with pytest.raises(FileNotFoundError, match="No production migrations"):
         apply_all_migrations(db_path)
     assert not db_path.exists()
+
+
+def test_batch12_review_and_billing_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    catalog = tmp_path / "legacy"
+    shutil.copytree(migrations.MIGRATIONS_DIR, catalog)
+    batch = catalog / "202612190012_prod_batch_12_r13_f16_f20.sql"
+    batch.write_text(batch.read_text().split("-- F19 durable review queue")[0])
+    original = migrations.MIGRATIONS_DIR
+    monkeypatch.setattr(migrations, "MIGRATIONS_DIR", catalog)
+    db = tmp_path / "upgrade.db"
+    apply_all_migrations(db)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "INSERT INTO supervideodownloader_onboarding_progress_f19(id,tenant_id,actor_id,workspace_name,template_slug,stage,audit_checksum,created_at,updated_at) VALUES ('o','a','u','w','t','imported','c','now','now')"
+        )
+        conn.execute(
+            "INSERT INTO svd_b12_f19_import_jobs VALUES ('j','o','a','idm_csv','local:provided-export',2,'imported','c','now')"
+        )
+        conn.execute(
+            "INSERT INTO supervideodownloader_billing_entitlements_f20(id,tenant_id,actor_id,plan_tier,monthly_quota_gb,overage_rate_cents_per_gb,used_gb,billing_email,audit_checksum,created_at,updated_at) VALUES ('e','a','u','free',10,2,3,'fixture@example.invalid','c','now','now')"
+        )
+    monkeypatch.setattr(migrations, "MIGRATIONS_DIR", original)
+    assert apply_all_migrations(db)["migration_count"] == 17
+    assert apply_all_migrations(db)["migration_count"] == 17
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        assert conn.execute(
+            "SELECT imported_count FROM svd_b12_f19_import_jobs"
+        ).fetchall() == [(2,)]
+        assert conn.execute(
+            "SELECT used_gb FROM supervideodownloader_billing_entitlements_f20"
+        ).fetchall() == [(3.0,)]
+        assert conn.execute(
+            "SELECT count(*) FROM svd_b12_f19_import_items"
+        ).fetchone() == (0,)
+        assert conn.execute(
+            "SELECT count(*) FROM svd_b12_f20_billing_periods"
+        ).fetchone() == (0,)
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            conn.execute(
+                "INSERT INTO svd_b12_f19_import_items(job_id,tenant_id,item_index,asset_url) VALUES ('j','b',0,'https://example.invalid/fixture')"
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            conn.execute(
+                "INSERT INTO svd_b12_f20_billing_periods VALUES ('e','b','2026-12',0,10,2,0,0)"
+            )
+        conn.execute(
+            "INSERT INTO svd_b12_f19_import_items(job_id,tenant_id,item_index,asset_url) VALUES ('j','a',0,'https://example.invalid/fixture')"
+        )
+        conn.execute(
+            "INSERT INTO svd_b12_f20_billing_periods VALUES ('e','a','2026-12',0,10,2,0,0)"
+        )
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

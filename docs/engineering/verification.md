@@ -387,3 +387,20 @@ Batch11/12 transaction helpers share the exact versions used by F15/F16.
 Batch12 caller transactions bind metadata, replay, usage and events;
 the additive F17 local-object receipt table participates in the existing
 17-migration catalog and never backfills a stored or restored claim.
+
+### Batch 12 additive upgrade and F21 advisory cache accounting
+
+The shared migration catalog includes the F19 durable review queue and F20
+fixed-point monthly draft-accounting tables, matching the isolated F19/F20
+branches. The upgrade does not invent review items or billing periods from
+legacy aggregate records. Reapply the 17 migrations and verify tenant-bound
+foreign keys before using either feature. Provider reconciliation and review
+workflow approval are still required.
+
+The F21 isolated branch exercises advisory LRU metadata accounting: replacement
+and expiry respect a byte budget, writes are version-serialized, and the usage
+ledger commits with the mutation. Its caller-reported latency numbers are not
+measured transport evidence. It never stores or serves artifact bytes; do not
+wire private or held transfer artifacts to this simulator. Real authorized
+streaming, cache invalidation, request coalescing, and measured load acceptance
+must be verified separately before release.
