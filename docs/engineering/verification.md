@@ -224,3 +224,16 @@ For records written before this change, a legacy `completed` state without
 This verifies the existing BLAKE2b-256 contract. It does not implement the
 planned BLAKE3 transport, durable network range resume, or quarantine
 release policy.
+
+### Verify hook and scanner persistence
+
+Batch 10 usage and outbox helpers can join a caller-owned SQLite transaction.
+The hook delivery and scanner use this to commit their receipts and side
+effects together. On an outbox write error, verify that neither the receipt
+nor the charge survives a fresh database connection. For delivery retries,
+verify that repeated requests use the existing receipt and do not meter again.
+
+These checks do not send a live webhook or move data into physical quarantine.
+A scanner receipt is not release authorization. Keep downloaded artifacts
+private until a separate release path validates the current policy and the
+exact stored artifact.

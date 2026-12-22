@@ -11,6 +11,7 @@ import sqlite3
 import time
 from collections import deque
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -334,9 +335,11 @@ class Batch10SqliteDatabase:
         unit_kind: str = "ops",
         cost_usd: float = 0.0,
         metadata: dict[str, Any] | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> str:
         ledger_id = f"ul_{secrets.token_hex(12)}"
-        with self.connect() as conn:
+
+        def insert(conn: sqlite3.Connection) -> None:
             conn.execute(
                 """
                 INSERT INTO svd_b10_usage_ledger
@@ -358,6 +361,12 @@ class Batch10SqliteDatabase:
                     utc_now_iso(),
                 ),
             )
+
+        if connection is None:
+            with closing(self.connect()) as conn, conn:
+                insert(conn)
+        else:
+            insert(connection)
         return ledger_id
 
     def emit_cloudevent(
@@ -369,13 +378,15 @@ class Batch10SqliteDatabase:
         tenant_id: str,
         actor_id: str,
         data: dict[str, Any],
+        connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         event_id = f"ce_{secrets.token_hex(12)}"
         created_at = utc_now_iso()
         data_json = canonical_json(data)
         sig_payload = f"1.0|{event_id}|{event_type}|{source}|{subject}|{tenant_id}|{created_at}|{data_json}"
         sig = hmac_sha256_hex(self.signing_secret, sig_payload)
-        with self.connect() as conn:
+
+        def insert(conn: sqlite3.Connection) -> None:
             conn.execute(
                 """
                 INSERT INTO svd_b10_cloudevents_outbox
@@ -395,6 +406,12 @@ class Batch10SqliteDatabase:
                     created_at,
                 ),
             )
+
+        if connection is None:
+            with closing(self.connect()) as conn, conn:
+                insert(conn)
+        else:
+            insert(connection)
         return {
             "specversion": "1.0",
             "id": event_id,
