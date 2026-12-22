@@ -339,3 +339,30 @@ With F01, F02, F11 and F14 installed together, run
 `python -m scripts.ci.smoke_shared_runtime`. It checks one real listener,
 persisted queue/usage, workspace search, restart, and credential revocation
 across all four mounted HTTP surfaces using isolated fixture data.
+
+### Batch 1 transactional receipts
+
+F41 and F43 use the same Batch 1 transaction scope: an independent SQLite
+write connection with an immediate transaction, so feature state, usage,
+outbox and replay records commit together. Unscoped legacy calls retain
+their own commits. The additive multipart size table is applied by the
+existing migration catalog; old sessions remain unknown-sized until a
+new upload is created. Never infer an exact object size from part count.
+The local composition tests do not verify external transport or provider
+receipts.
+
+### F13 local receipt adapter
+
+In a composed F13 build, a trusted local operator can use
+`python -m core.prod_batch11.f13_local_delivery --help` to deliver one
+held lifecycle notice to an explicitly selected, owner-only local directory.
+The adapter publishes one immutable `RUN_ID.notice.json`. The receiver
+must retain the notice and durably deduplicate by run ID before writing
+`RUN_ID.receipt.json` atomically, containing exactly `run_id` and
+`accepted: true`. A later explicit invocation checks the receipt, without
+republishing or consuming another attempt. The notice contains only the run/source event IDs, event
+type, lifecycle action and held status, not the artifact or original
+payload. A missing acknowledgement is not proof of failure. Retry with
+the same approved receiver directory; an expired claimed attempt requires
+explicit `--recover`, and exhausted attempts are recorded as unknown.
+A local receipt is not external DAG execution, publication, or billing.
