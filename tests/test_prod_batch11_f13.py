@@ -535,3 +535,110 @@ def test_concurrent_same_key_has_one_durable_dispatch(service, db):
             ).fetchone()[0]
             == 1
         )
+
+
+def test_lifecycle_poller_durable_order_redaction_and_rollback(service, db):
+    from core.prod_batch9.repositories import Batch9SqliteDatabase
+
+    event_type = "com.aether.r13.resumable_blake3_weight_dataset_fetcher.v1"
+    bridge = service.create_bridge(
+        "tenant-a",
+        "actor",
+        workflow_name="fixture",
+        trigger_event_type=event_type,
+        target_endpoint="https://hooks.example.com/workflow",
+        steps_dag=DEFAULT_DAG,
+    )
+    source_db = Batch9SqliteDatabase(
+        db.db_path, signing_secret=SIGNING_SECRET, encryption_key="fixture"
+    )
+
+    def emit(tenant, action):
+        return source_db.emit_cloudevent(
+            event_type=event_type,
+            source="/aether/batch9/r13-f02/resumable-blake3-fetcher",
+            subject="fixture",
+            tenant_id=tenant,
+            actor_id="fixture",
+            data={"action": action, "private_metadata": "not forwarded"},
+        )
+
+    emit("tenant-a", "create_fetch")
+    one = emit("tenant-a", "artifact_verified")
+    two = emit("tenant-a", "artifact_identity_backfilled")
+    emit("tenant-b", "artifact_verified")
+    args = ("tenant-a", bridge["id"])
+    with db.connect() as conn:
+        conn.execute("""
+          CREATE TRIGGER fail_queue BEFORE INSERT ON svd_b11_f13_workflow_runs
+          BEGIN SELECT RAISE(ABORT, 'fixture failure'); END
+        """)
+    with pytest.raises(sqlite3.IntegrityError):
+        service.poll_lifecycle(*args, expected_version=1)
+    assert service.list_runs(*args) == []
+    with db.connect() as conn:
+        conn.execute("DROP TRIGGER fail_queue")
+    assert service.poll_lifecycle(*args, expected_version=1, limit=2) == {
+        "queued": 1,
+        "ignored": 1,
+    }
+    # Restart with the same database, not an in-memory cursor.
+    restarted = CloudEventsWorkflowBridgeService(db, signing_secret=SIGNING_SECRET)
+    assert restarted.poll_lifecycle(*args, expected_version=1) == {
+        "queued": 1,
+        "ignored": 0,
+    }
+    assert restarted.poll_lifecycle(*args, expected_version=1) == {
+        "queued": 0,
+        "ignored": 0,
+    }
+    with pytest.raises(ResourceNotFoundError):
+        restarted.poll_lifecycle("tenant-b", bridge["id"], expected_version=1)
+    with db.connect() as conn:
+        import json
+
+        rows = conn.execute(
+            "SELECT * FROM svd_b11_f13_workflow_runs ORDER BY rowid"
+        ).fetchall()
+        assert [r["run_status"] for r in rows] == ["queued", "queued"]
+        assert all(r["attempt_count"] == 0 for r in rows)
+        assert [json.loads(r["output_json"])["source_event_id"] for r in rows] == [
+            one["id"],
+            two["id"],
+        ]
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b11_usage_ledger WHERE operation='dispatch_event'"
+            ).fetchone()[0]
+            == 0
+        )
+        payloads = conn.execute(
+            "SELECT data_json FROM svd_b11_cloudevents_outbox WHERE event_type=?",
+            (F13_EVENT_TYPE,),
+        ).fetchall()
+        assert all("not forwarded" not in r["data_json"] for r in payloads)
+    corrupt = emit("tenant-a", "artifact_verified")
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE svd_b9_cloudevents_outbox SET data_json='{}' WHERE event_id=?",
+            (corrupt["id"],),
+        )
+    with pytest.raises(DomainValidationError) as invalid:
+        restarted.poll_lifecycle(*args, expected_version=1)
+    assert invalid.value.code == "INVALID_SOURCE_EVENT"
+    assert len(restarted.list_runs(*args)) == 2
+    # Remove only the deliberately corrupted local fixture row; two consumers
+    # contending for the next source event must produce a single queue receipt.
+    with db.connect() as conn:
+        conn.execute(
+            "DELETE FROM svd_b9_cloudevents_outbox WHERE event_id=?", (corrupt["id"],)
+        )
+    emit("tenant-a", "artifact_verified")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                lambda _: restarted.poll_lifecycle(*args, expected_version=1), range(2)
+            )
+        )
+    assert sum(result["queued"] for result in results) == 1
+    assert len(restarted.list_runs(*args)) == 3

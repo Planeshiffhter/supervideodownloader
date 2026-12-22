@@ -30,6 +30,18 @@ F13_EVENT_TYPE = "com.aether.r13.r03_cloudevents_durable_workflow_bridge.v1"
 F13_FEATURE_CODE = "R13-F13"
 F13_SOURCE = "urn:aether:svd:b11:r13-f13"
 _ALLOWED_STATUSES = frozenset({"active", "paused", "disabled"})
+_LIFECYCLE_SOURCES = {
+    "com.aether.r13.resumable_blake3_weight_dataset_fetcher.v1": (
+        "svd_b9_cloudevents_outbox",
+        "/aether/batch9/r13-f02/resumable-blake3-fetcher",
+        frozenset({"artifact_verified", "artifact_identity_backfilled"}),
+    ),
+    "com.aether.r13.malware_hash_quarantine_scanner.v1": (
+        "svd_b10_cloudevents_outbox",
+        "/aether/r13/f08/malware-quarantine-scanner",
+        frozenset({"artifact.quarantined", "artifact.scanned_clean"}),
+    ),
+}
 
 
 def _validate_non_empty(value: str, field_name: str) -> str:
@@ -679,6 +691,143 @@ class CloudEventsWorkflowBridgeService:
             )
         self._circuit_breaker.record_success(clean_tenant)
         return result
+
+    def poll_lifecycle(
+        self, tenant_id: str, bridge_id: str, *, expected_version: int, limit: int = 20
+    ) -> dict[str, int]:
+        """Consume local transfer/scan outboxes into durable *queued* workflow runs.
+
+        No external requests, execution, metering, artifact release or private
+        payload forwarding occurs. The source rows remain immutable.
+        """
+        tenant = self._guard(tenant_id)
+        bridge_id = _validate_non_empty(bridge_id, "bridge_id")
+        if type(expected_version) is not int or expected_version < 1:
+            raise DomainValidationError("Positive bridge version required.")
+        if type(limit) is not int or not 1 <= limit <= 25:
+            raise DomainValidationError("Poll limit must be between 1 and 25.")
+        scope = f"f13.lifecycle_poll:{bridge_id}"
+        queued = ignored = 0
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            bridge = self._row_to_bridge(
+                self._fetch_bridge_row(conn, tenant, bridge_id)
+            )
+            if bridge["version"] != expected_version:
+                raise OptimisticLockError(
+                    "Bridge version changed.", current_version=bridge["version"]
+                )
+            if bridge["status"] != "active":
+                raise DomainValidationError(
+                    "Bridge is not active.", code="BRIDGE_NOT_ACTIVE"
+                )
+            event_type = bridge["trigger_event_type"]
+            if event_type not in _LIFECYCLE_SOURCES:
+                raise DomainValidationError("Unsupported lifecycle source.")
+            table, source, actions = _LIFECYCLE_SOURCES[event_type]
+            # Table is selected solely from the static allowlist. Per-source insertion
+            # order and consumption receipts survive process restarts.
+            rows = conn.execute(
+                f"""SELECT e.* FROM {table} e WHERE e.tenant_id=? AND e.event_type=?
+                   AND NOT EXISTS (SELECT 1 FROM svd_b11_idempotency_keys k
+                       WHERE k.tenant_id=e.tenant_id AND k.scope=? AND k.idempotency_key=e.event_id)
+                   ORDER BY e.rowid LIMIT ?""",
+                (tenant, event_type, scope, limit),
+            ).fetchall()
+            for row in rows:
+                if (
+                    row["specversion"] != "1.0"
+                    or row["source"] != source
+                    or row["datacontenttype"] != "application/json"
+                    or not verify_hmac_sha256(
+                        self._signing_secret,
+                        "|".join(
+                            str(row[k])
+                            for k in (
+                                "specversion",
+                                "event_id",
+                                "event_type",
+                                "source",
+                                "subject",
+                                "tenant_id",
+                                "created_at",
+                                "data_json",
+                            )
+                        ),
+                        row["signature_hmac"],
+                    )
+                ):
+                    raise DomainValidationError(
+                        "Invalid lifecycle event.", code="INVALID_SOURCE_EVENT"
+                    )
+                try:
+                    data = json.loads(row["data_json"])
+                except (ValueError, TypeError) as error:
+                    raise DomainValidationError("Invalid lifecycle event.") from error
+                action = data.get("action") if isinstance(data, dict) else None
+                if not isinstance(action, str):
+                    raise DomainValidationError("Invalid lifecycle action.")
+                # Only the allowlisted action and source event ID cross the bridge.
+                # Even a clean scan is held; no URL, name, hash or receipt is exported.
+                payload = {
+                    "source_event_id": row["event_id"],
+                    "source_type": event_type,
+                }
+                if action in actions:
+                    run_id = f"run_{secrets.token_hex(12)}"
+                    event = self._shared.emit_cloudevent(
+                        connection=conn,
+                        tenant_id=tenant,
+                        event_type=F13_EVENT_TYPE,
+                        source=F13_SOURCE,
+                        subject=f"bridge/{bridge_id}",
+                        data={
+                            "action": "workflow.queued",
+                            "bridge_id": bridge_id,
+                            "bridge_version": expected_version,
+                            **payload,
+                            "lifecycle_action": action,
+                            "release_status": "held",
+                        },
+                    )
+                    conn.execute(
+                        """INSERT INTO svd_b11_f13_workflow_runs
+                           (id, bridge_id, tenant_id, event_id, event_type, attempt_count,
+                            run_status, envelope_hmac, output_json, created_at)
+                           VALUES (?, ?, ?, ?, ?, 0, 'queued', ?, ?, ?)""",
+                        (
+                            run_id,
+                            bridge_id,
+                            tenant,
+                            event["id"],
+                            event_type,
+                            event["signature_hmac"],
+                            canonical_json(
+                                {
+                                    "source_event_id": row["event_id"],
+                                    "execution_order": bridge["topo_order"],
+                                    "bridge_version": expected_version,
+                                    "release_status": "held",
+                                }
+                            ),
+                            utc_now_iso(),
+                        ),
+                    )
+                    result = {"run_id": run_id, "status": "queued"}
+                    queued += 1
+                else:
+                    result = {"status": "ignored"}
+                    ignored += 1
+                self._shared.save_idempotency(
+                    connection=conn,
+                    tenant_id=tenant,
+                    scope=scope,
+                    idempotency_key=row["event_id"],
+                    payload=payload,
+                    response=result,
+                    status_code=200,
+                )
+        return {"queued": queued, "ignored": ignored}
 
     def list_runs(
         self, tenant_id: str, bridge_id: str | None = None
