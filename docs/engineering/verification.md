@@ -221,9 +221,34 @@ digest match. Do not expose this operation as an arbitrary local-path API.
 For records written before this change, a legacy `completed` state without
 `verified_artifact_blake2b_256` is not proof; revalidate before release.
 
-This verifies the existing BLAKE2b-256 contract. It does not implement the
-planned BLAKE3 transport, durable network range resume, or quarantine
-release policy.
+This verifies the existing BLAKE2b-256 contract; it does not establish
+BLAKE3 compatibility or quarantine release policy.
+
+### Exercise F02 resume with an authorized HTTPS asset
+
+In a checkout containing the F02 HTTPS range implementation, an operator
+can invoke the internal service's `run_https_resume` method for a tenant
+and job at its current version. The caller must open an exclusively owned
+private partial file for that job, explicitly approve the exact credential-free
+HTTPS asset URL, and provide its known strong ETag. Keep the file private.
+
+The worker validates the source version, rechecks previously stored ranges,
+fetches only missing or damaged ranges, and flushes each write before its
+checkpoint is recorded. The HTTPS adapter accepts exact, unencoded 206
+responses over verified TLS with public IPv4 addresses. It does not accept
+redirects or alternate URLs. Each pass is bounded to 16 ranges of up to
+8 MiB each, and the service verifies the complete artifact's expected
+digest before marking it complete.
+
+After an interruption, read the current job version and call the service
+again with the same authorized URL and ETag. A changed ETag requires a new
+fetch rather than reusing old checkpoint metadata. The test suite includes
+an isolated TLS origin with a temporary OpenSSL certificate and actual
+interruption/restart. Provide the OpenSSL executable in the test environment.
+
+This is an internal worker and adapter, not a mounted API, deployed
+scheduler, multi-stream transport, or release path. Validate them separately
+before declaring the complete roadmap feature or making artifacts available.
 
 ### Verify hook and scanner persistence
 
