@@ -301,3 +301,24 @@ These checks do not send a live webhook or move data into physical quarantine.
 A scanner receipt is not release authorization. Keep downloaded artifacts
 private until a separate release path validates the current policy and the
 exact stored artifact.
+
+
+### F14 workspace search and private artifact hold
+
+In a composed build, use
+`python -m core.prod_platform serve --database PATH --f14-search`.
+The tenant-authenticated versioned F14 collection supports operator
+checkpoint/document creation and viewer search. Indexing requests must
+declare workspace provenance; transfer-origin documents cannot be indexed
+until a separate release authority exists. Canonical F02 private IDs and
+artifact-linked metadata are held; in the composed database known F08
+artifact names and hashes are held even for a clean verdict. Legacy held
+rows are excluded before ranking and from result counts, not deleted.
+Generic workspace text is a separate input class; callers must never
+mislabel transfer data as workspace content. This is not a content-recognition
+or external search-service guarantee.
+
+Run `python -m scripts.ci.smoke_f14_runtime` with F14 and F08 installed
+to verify the actual listener, search visibility, tenant isolation and
+legacy index filtering. This does not test a production Meilisearch
+deployment, a release workflow, or the P95 ranking target.

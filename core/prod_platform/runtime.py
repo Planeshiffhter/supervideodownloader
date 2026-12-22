@@ -18,7 +18,11 @@ async def health(request: web.Request) -> web.Response:
 
 
 def create_application(
-    database: Path, *, f01_console: bool = False, f02_api: bool = False
+    database: Path,
+    *,
+    f01_console: bool = False,
+    f02_api: bool = False,
+    f14_search: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -52,4 +56,14 @@ def create_application(
                 "The F02 API requires a build containing the F02 feature."
             ) from error
         configure_f02(app, database)
+    if f14_search:
+        try:
+            from core.prod_batch11.f14_runtime import configure_f14
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch11.f14_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F14 search API requires a build containing the F14 feature."
+            ) from error
+        configure_f14(app, database)
     return app
