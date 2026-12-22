@@ -12,6 +12,8 @@ import hashlib
 import json
 import math
 import secrets
+import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from typing import Any
 
@@ -219,11 +221,16 @@ class TelemetryMeteringService:
 
     def get_slo_window(self, tenant_id: str, window_id: str) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM supervideodownloader_telemetry_slo_windows_f11 WHERE id = ? AND tenant_id = ?",
-                (window_id, tenant_id),
-            ).fetchone()
+        with closing(self._db.connect()) as conn:
+            return self._load_slo_window(conn, tenant_id, window_id)
+
+    def _load_slo_window(
+        self, conn: sqlite3.Connection, tenant_id: str, window_id: str
+    ) -> dict[str, Any]:
+        row = conn.execute(
+            "SELECT * FROM supervideodownloader_telemetry_slo_windows_f11 WHERE id = ? AND tenant_id = ?",
+            (window_id, tenant_id),
+        ).fetchone()
         if row is None:
             raise ResourceNotFoundError(f"SLO window '{window_id}' not found")
         return self._row_to_window(row)
@@ -415,48 +422,50 @@ class TelemetryMeteringService:
         if cost_micro_usd > 2**63 - 1:
             raise DomainValidationError("cost_usd exceeds the metering range")
 
-        window = self.get_slo_window(tenant_id, window_id)
-        req_payload = {
-            "window_id": window_id,
-            "trace_id": trace_id.strip(),
-            "span_name": span_name.strip(),
-            "duration_ms": float(duration_ms),
-            "is_error": bool(is_error),
-            "cost_usd": float(cost_usd),
-        }
-        hit = self._shared.check_idempotency(
-            tenant_id=tenant_id,
-            scope="f11:ingest_span",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            return hit.response
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            req_payload = {
+                "window_id": window_id,
+                "trace_id": trace_id.strip(),
+                "span_name": span_name.strip(),
+                "duration_ms": float(duration_ms),
+                "is_error": bool(is_error),
+                "cost_usd": float(cost_usd),
+            }
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f11:ingest_span",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                return hit.response
 
-        reasons: list[str] = []
-        if is_error:
-            reasons.append("tail_error_preserve")
-        if float(duration_ms) > float(window["latency_budget_ms"]):
-            reasons.append("tail_latency_breach")
-        if (
-            float(cost_usd) >= float(window["cost_anomaly_threshold_usd"])
-            and float(cost_usd) > 0.0
-        ):
-            reasons.append("tail_cost_anomaly")
-        if not reasons and self._deterministic_head_sample(
-            trace_id.strip(), float(window["head_sample_rate"])
-        ):
-            reasons.append("head_sampled")
+            window = self._load_slo_window(conn, tenant_id, window_id)
+            reasons: list[str] = []
+            if is_error:
+                reasons.append("tail_error_preserve")
+            if float(duration_ms) > float(window["latency_budget_ms"]):
+                reasons.append("tail_latency_breach")
+            if (
+                float(cost_usd) >= float(window["cost_anomaly_threshold_usd"])
+                and float(cost_usd) > 0.0
+            ):
+                reasons.append("tail_cost_anomaly")
+            if not reasons and self._deterministic_head_sample(
+                trace_id.strip(), float(window["head_sample_rate"])
+            ):
+                reasons.append("head_sampled")
 
-        sampled = bool(reasons)
-        sample_reason = ",".join(reasons) if reasons else "dropped_by_head_rate"
-        span_id = f"spn_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        span_hmac = hmac_sha256_hex(
-            self._signing_secret,
-            f"{span_id}|{tenant_id}|{window_id}|{trace_id.strip()}|{duration_ms}|{int(is_error)}|{cost_usd}|{int(sampled)}",
-        )
-        with self._db.connect() as conn:
+            sampled = bool(reasons)
+            sample_reason = ",".join(reasons) if reasons else "dropped_by_head_rate"
+            span_id = f"spn_{secrets.token_hex(12)}"
+            now = utc_now_iso()
+            span_hmac = hmac_sha256_hex(
+                self._signing_secret,
+                f"{span_id}|{tenant_id}|{window_id}|{trace_id.strip()}|{duration_ms}|{int(is_error)}|{cost_usd}|{int(sampled)}",
+            )
             conn.execute(
                 """
                 INSERT INTO svd_b11_f11_span_samples
@@ -479,55 +488,57 @@ class TelemetryMeteringService:
                     now,
                 ),
             )
-            conn.commit()
 
-        result = {
-            "id": span_id,
-            "slo_window_id": window_id,
-            "tenant_id": tenant_id,
-            "trace_id": trace_id.strip(),
-            "span_name": span_name.strip(),
-            "duration_ms": float(duration_ms),
-            "is_error": bool(is_error),
-            "cost_usd": float(cost_usd),
-            "sampled": sampled,
-            "sample_reason": sample_reason,
-            "span_hmac": span_hmac,
-            "created_at": now,
-        }
-        self._shared.save_idempotency(
-            tenant_id=tenant_id,
-            scope="f11:ingest_span",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
-        )
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code="R13-F11",
-            operation="ingest_span",
-            units=1.0,
-            cost_micro_usd=cost_micro_usd,
-            metadata={
-                "span_id": span_id,
+            result = {
+                "id": span_id,
+                "slo_window_id": window_id,
+                "tenant_id": tenant_id,
+                "trace_id": trace_id.strip(),
+                "span_name": span_name.strip(),
+                "duration_ms": float(duration_ms),
+                "is_error": bool(is_error),
+                "cost_usd": float(cost_usd),
                 "sampled": sampled,
                 "sample_reason": sample_reason,
-            },
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F11_EVENT_TYPE,
-            source=F11_SOURCE,
-            subject=span_id,
-            data={
-                "action": "span_ingested",
-                "window_id": window_id,
-                "sampled": sampled,
-                "sample_reason": sample_reason,
-            },
-        )
+                "span_hmac": span_hmac,
+                "created_at": now,
+            }
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f11:ingest_span",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=result,
+                status_code=201,
+            )
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code="R13-F11",
+                operation="ingest_span",
+                units=1.0,
+                cost_micro_usd=cost_micro_usd,
+                metadata={
+                    "span_id": span_id,
+                    "sampled": sampled,
+                    "sample_reason": sample_reason,
+                },
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F11_EVENT_TYPE,
+                source=F11_SOURCE,
+                subject=span_id,
+                data={
+                    "action": "span_ingested",
+                    "window_id": window_id,
+                    "sampled": sampled,
+                    "sample_reason": sample_reason,
+                },
+            )
         return result
 
     def list_spans(

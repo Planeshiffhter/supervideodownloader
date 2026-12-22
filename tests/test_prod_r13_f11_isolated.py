@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import pytest
 
@@ -72,4 +74,62 @@ def test_invalid_telemetry_cannot_leave_partial_metering_state(tmp_path):
                 "SELECT cost_micro_usd FROM svd_b11_usage_ledger WHERE operation = 'ingest_span'"
             ).fetchone()[0]
             == 249
+        )
+
+
+def test_span_outbox_failure_rolls_back_and_parallel_retry_meters_once(tmp_path):
+    db = Batch11SqliteDatabase(tmp_path / "atomic-span.db")
+    svc = TelemetryMeteringService(db, signing_secret="s" * 32)
+    window = svc.create_slo_window("tenant", "operator", service_name="media")
+
+    def ingest():
+        return svc.ingest_span(
+            "tenant",
+            "operator",
+            window["id"],
+            trace_id="trace",
+            span_name="transfer",
+            duration_ms=2,
+            is_error=True,
+            cost_usd=0.001,
+            idempotency_key="span-once",
+        )
+
+    spans = "SELECT count(*) FROM svd_b11_f11_span_samples"
+    usage = "SELECT count(*) FROM svd_b11_usage_ledger WHERE operation = 'ingest_span'"
+    keys = (
+        "SELECT count(*) FROM svd_b11_idempotency_keys WHERE scope = 'f11:ingest_span'"
+    )
+    with db.connect() as conn:
+        conn.execute("""
+            CREATE TRIGGER fail_span_outbox BEFORE INSERT ON svd_b11_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT, 'forced span outbox failure'); END
+        """)
+    with pytest.raises(sqlite3.IntegrityError, match="forced span outbox failure"):
+        ingest()
+    with db.connect() as conn:
+        assert [conn.execute(sql).fetchone()[0] for sql in (spans, usage, keys)] == [
+            0,
+            0,
+            0,
+        ]
+        conn.execute("DROP TRIGGER fail_span_outbox")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [
+            future.result() for future in (pool.submit(ingest), pool.submit(ingest))
+        ]
+    assert first == second
+    with db.connect() as conn:
+        assert [conn.execute(sql).fetchone()[0] for sql in (spans, usage, keys)] == [
+            1,
+            1,
+            1,
+        ]
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b11_cloudevents_outbox WHERE subject = ?",
+                (first["id"],),
+            ).fetchone()[0]
+            == 1
         )
