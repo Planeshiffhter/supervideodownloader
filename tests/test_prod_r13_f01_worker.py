@@ -413,3 +413,81 @@ def test_wrong_operator_origin_does_not_claim_queued_job(work, monkeypatch):
         )
     pending = service.get_transfer(tenant_id="owner", transfer_id=args["transfer_id"])
     assert (pending["status"], pending["version"]) == ("queued", 1)
+
+
+def test_completed_private_artifact_identity_cannot_be_deleted(work, monkeypatch):
+    service, args = work
+
+    def transfer(url, destination, **options):
+        destination.write_bytes(BYTES)
+        destination.chmod(0o600)
+        return "HTTP/2"
+
+    monkeypatch.setattr(f01_worker, "fetch_verified_asset", transfer)
+    receipt = f01_worker.run_one(service, **args)
+    assert receipt["release_status"] == "held"
+    job = service.get_transfer(tenant_id="owner", transfer_id=args["transfer_id"])
+    identity = service.verified_artifact_identity(
+        tenant_id="owner", transfer_id=job["id"], expected_version=job["version"]
+    )
+    assert identity["size_bytes"] == len(BYTES)
+    assert identity["sha256"] == args["expected_sha256"]
+    with pytest.raises(DomainValidationError, match="retention workflow"):
+        service.delete_transfer(
+            tenant_id="owner", actor_id="operator", transfer_id=job["id"]
+        )
+    assert (
+        service.verified_artifact_identity(
+            tenant_id="owner", transfer_id=job["id"], expected_version=job["version"]
+        )
+        == identity
+    )
+
+
+def test_held_file_open_rejects_links_and_nonprivate_artifact(tmp_path):
+    from core.prod_batch9.f01_scan import open_held_file
+
+    path = tmp_path / "output"
+    path.mkdir(mode=0o700)
+    file = path / "artifact.bin"
+    file.write_bytes(BYTES)
+    file.chmod(0o600)
+    with open_held_file(path, file.name, len(BYTES)) as stream:
+        assert stream.read() == BYTES
+    file.chmod(0o644)
+    with pytest.raises(DomainValidationError, match="private regular file"):
+        with open_held_file(path, file.name, len(BYTES)):
+            pytest.fail("nonprivate artifact opened")
+    file.chmod(0o600)
+    alias = path / "alias.bin"
+    os.link(file, alias)
+    with pytest.raises(DomainValidationError, match="private regular file"):
+        with open_held_file(path, file.name, len(BYTES)):
+            pytest.fail("hard-linked artifact opened")
+    alias.unlink()
+    alias.symlink_to(file)
+    with pytest.raises(OSError):
+        with open_held_file(path, alias.name, len(BYTES)):
+            pytest.fail("symlink opened")
+
+
+def test_incomplete_and_unverified_transfer_cannot_supply_artifact_identity(work):
+    service, args = work
+    with pytest.raises(DomainValidationError, match="completed artifact receipt"):
+        service.verified_artifact_identity(
+            tenant_id="owner", transfer_id=args["transfer_id"], expected_version=1
+        )
+    version = 1
+    for status in ("fallback_h2", "verified", "completed"):
+        job = service.transition_transfer(
+            tenant_id="owner",
+            actor_id="fixture",
+            transfer_id=args["transfer_id"],
+            expected_version=version,
+            target_status=status,
+        )
+        version = job["version"]
+    with pytest.raises(DomainValidationError, match="completed artifact receipt"):
+        service.verified_artifact_identity(
+            tenant_id="owner", transfer_id=args["transfer_id"], expected_version=version
+        )

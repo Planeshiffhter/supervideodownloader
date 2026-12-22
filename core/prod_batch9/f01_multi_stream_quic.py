@@ -411,37 +411,81 @@ class MultiStreamQuicAcceleratorService:
                 tenant_id=tenant_id, transfer_id=transfer_id, connection=conn
             )
 
+    def verified_artifact_identity(
+        self, *, tenant_id: str, transfer_id: str, expected_version: int
+    ) -> dict[str, Any]:
+        """Internal identity for the completed private file, never release authority."""
+        if type(expected_version) is not int or expected_version < 1:
+            raise DomainValidationError("Positive transfer version required.")
+        transfer = self.get_transfer(tenant_id=tenant_id, transfer_id=transfer_id)
+        if transfer["version"] != expected_version:
+            raise OptimisticLockError(
+                "Transfer version changed.", current_version=transfer["version"]
+            )
+        payload = transfer["payload"]
+        digest = payload.get("artifact_sha256")
+        size = payload.get("total_bytes")
+        if (
+            transfer["status"] != "completed"
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or type(size) is not int
+            or size <= 0
+        ):
+            raise DomainValidationError(
+                "A current completed artifact receipt is required.",
+                code="ARTIFACT_NOT_READY",
+            )
+        return {
+            "tenant_id": transfer["tenant_id"],
+            "transfer_id": transfer["id"],
+            "transfer_version": transfer["version"],
+            "size_bytes": size,
+            "sha256": digest,
+            "release_status": "held",
+        }
+
     def delete_transfer(
         self, *, tenant_id: str, actor_id: str, transfer_id: str
     ) -> dict[str, Any]:
         """Hard cascading delete preventing resurrection."""
         self.db.rate_limiter.consume(tenant_id)
         self.db.circuit_breaker.check(tenant_id)
-        with self.db.connect() as conn:
-            cur = conn.execute(
-                """
-                DELETE FROM supervideodownloader_core_f01_state_f01
-                WHERE id = ? AND tenant_id = ?
-                """,
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            transfer = self._read_transfer(
+                tenant_id=tenant_id, transfer_id=transfer_id, connection=conn
+            )
+            if transfer["status"] not in {
+                "queued",
+                "cancelled",
+                "degraded",
+            } or transfer["payload"].get("artifact_sha256"):
+                raise DomainValidationError(
+                    "An active or held artifact requires a separate retention workflow.",
+                    code="ARTIFACT_HELD",
+                )
+            conn.execute(
+                "DELETE FROM supervideodownloader_core_f01_state_f01 WHERE id=? AND tenant_id=?",
                 (transfer_id, tenant_id),
             )
-            if cur.rowcount == 0:
-                raise ResourceNotFoundError(f"Transfer '{transfer_id}' not found.")
-        self.db.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_id=FEATURE_ID,
-            resource_id=transfer_id,
-            operation="delete_transfer",
-        )
-        self.db.emit_cloudevent(
-            event_type=EVENT_TYPE,
-            source=EVENT_SOURCE,
-            subject=transfer_id,
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            data={"id": transfer_id, "deleted": True},
-        )
+            self.db.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_id=FEATURE_ID,
+                resource_id=transfer_id,
+                operation="delete_transfer",
+            )
+            self.db.emit_cloudevent(
+                connection=conn,
+                event_type=EVENT_TYPE,
+                source=EVENT_SOURCE,
+                subject=transfer_id,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                data={"id": transfer_id, "deleted": True},
+            )
         return {"deleted": True, "id": transfer_id}
 
     @staticmethod

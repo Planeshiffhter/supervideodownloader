@@ -194,6 +194,7 @@ def run_one(
         "protocol": protocol,
         "artifact": artifact.name,
         "sha256": transfer["payload"]["artifact_sha256"],
+        "release_status": "held",
     }
 
 
