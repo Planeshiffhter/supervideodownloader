@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from contextlib import closing, contextmanager
 from typing import Any
 from urllib.parse import urlparse
 
@@ -274,7 +275,7 @@ class Batch11SqliteDatabase:
 
     def apply_migrations(self) -> None:
         ddl = MIGRATION_PATH.read_text(encoding="utf-8")
-        with self.connect() as conn:
+        with closing(self.connect()) as conn, conn:
             conn.executescript(ddl)
             conn.commit()
 
@@ -286,6 +287,14 @@ class Batch11SharedRepository:
         self._db = db
         self._signing_secret = signing_secret
 
+    @contextmanager
+    def _use_connection(self, connection: sqlite3.Connection | None):
+        if connection is not None:
+            yield connection
+        else:
+            with closing(self._db.connect()) as opened, opened:
+                yield opened
+
     def check_idempotency(
         self,
         *,
@@ -293,11 +302,12 @@ class Batch11SharedRepository:
         scope: str,
         idempotency_key: str | None,
         payload: dict[str, Any],
+        connection: sqlite3.Connection | None = None,
     ) -> IdempotencyHit | None:
         if not idempotency_key:
             return None
         req_hash = sha256_hex(canonical_json(payload).encode("utf-8"))
-        with self._db.connect() as conn:
+        with self._use_connection(connection) as conn:
             row = conn.execute(
                 """
                 SELECT request_hash, response_json, status_code
@@ -327,11 +337,12 @@ class Batch11SharedRepository:
         payload: dict[str, Any],
         response: dict[str, Any],
         status_code: int,
+        connection: sqlite3.Connection | None = None,
     ) -> None:
         if not idempotency_key:
             return
         req_hash = sha256_hex(canonical_json(payload).encode("utf-8"))
-        with self._db.connect() as conn:
+        with self._use_connection(connection) as conn:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO svd_b11_idempotency_keys
@@ -348,7 +359,6 @@ class Batch11SharedRepository:
                     utc_now_iso(),
                 ),
             )
-            conn.commit()
 
     def record_usage(
         self,
@@ -360,6 +370,7 @@ class Batch11SharedRepository:
         units: float,
         cost_micro_usd: int = 0,
         metadata: dict[str, Any] | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         entry_id = f"usg_{secrets.token_hex(12)}"
         created_at = utc_now_iso()
@@ -378,7 +389,7 @@ class Batch11SharedRepository:
             }
         )
         entry_hash = hmac_sha256_hex(self._signing_secret, payload_for_hash)
-        with self._db.connect() as conn:
+        with self._use_connection(connection) as conn:
             conn.execute(
                 """
                 INSERT INTO svd_b11_usage_ledger
@@ -398,7 +409,6 @@ class Batch11SharedRepository:
                     created_at,
                 ),
             )
-            conn.commit()
         return {
             "id": entry_id,
             "tenant_id": tenant_id,
@@ -418,13 +428,14 @@ class Batch11SharedRepository:
         source: str,
         subject: str,
         data: dict[str, Any],
+        connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         event_id = f"evt_{secrets.token_hex(12)}"
         event_time = utc_now_iso()
         data_json = canonical_json(data)
         sig_input = f"1.0|{event_id}|{tenant_id}|{event_type}|{source}|{subject}|{event_time}|{data_json}"
         signature = hmac_sha256_hex(self._signing_secret, sig_input)
-        with self._db.connect() as conn:
+        with self._use_connection(connection) as conn:
             conn.execute(
                 """
                 INSERT INTO svd_b11_cloudevents_outbox
@@ -443,7 +454,6 @@ class Batch11SharedRepository:
                     event_time,
                 ),
             )
-            conn.commit()
         return {
             "specversion": "1.0",
             "id": event_id,
@@ -459,7 +469,7 @@ class Batch11SharedRepository:
     def list_cloudevents(
         self, *, tenant_id: str, event_type: str | None = None, limit: int = 50
     ) -> list[dict[str, Any]]:
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             if event_type:
                 rows = conn.execute(
                     """
@@ -496,7 +506,7 @@ class Batch11SharedRepository:
     def list_usage(
         self, *, tenant_id: str, feature_code: str | None = None
     ) -> list[dict[str, Any]]:
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             if feature_code:
                 rows = conn.execute(
                     """

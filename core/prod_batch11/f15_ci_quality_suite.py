@@ -10,9 +10,11 @@ immutable usage ledgers, and CloudEvents 1.0 outbox.
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import secrets
 from typing import Any
+from contextlib import closing
 
 from core.prod_batch11.repositories import (
     Batch11SharedRepository,
@@ -30,6 +32,18 @@ from core.prod_batch11.repositories import (
 
 F15_EVENT_TYPE = "com.aether.r13.automated_contract_load_regression_ci_suite.v1"
 F15_SOURCE = "/supervideodownloader/r13-f15/ci-quality-suite"
+
+
+def _finite_number(value: Any, field: str) -> float:
+    if type(value) not in (int, float):
+        raise DomainValidationError(f"{field} must be a finite number.")
+    try:
+        result = float(value)
+    except OverflowError as error:
+        raise DomainValidationError(f"{field} must be a finite number.") from error
+    if not math.isfinite(result):
+        raise DomainValidationError(f"{field} must be a finite number.")
+    return result
 
 
 class CiQualitySuiteService:
@@ -73,7 +87,12 @@ class CiQualitySuiteService:
                 raise DomainValidationError(
                     "stage 'depends_on' must be a list of stage IDs"
                 )
-            edges[stage["id"].strip()] = [d.strip() for d in deps]
+            stage_id = stage["id"].strip()
+            if stage_id in edges or any(not dep.strip() for dep in deps):
+                raise DomainValidationError("Duplicate stage or empty dependency.")
+            edges[stage_id] = [d.strip() for d in deps]
+        if any(dep not in edges for deps in edges.values() for dep in deps):
+            raise DomainValidationError("CI stage references unknown dependency.")
         return validate_dag_acyclic(edges, context="ci_stages")
 
     def _row_to_suite(self, row: Any) -> dict[str, Any]:
@@ -116,17 +135,21 @@ class CiQualitySuiteService:
             raise DomainValidationError("suite_name must be a non-empty string")
         if not isinstance(contract_version, str) or not contract_version.strip():
             raise DomainValidationError("contract_version must be a non-empty string")
-        if float(p95_budget_ms) <= 0.0:
+        if _finite_number(p95_budget_ms, "p95_budget_ms") <= 0.0:
             raise DomainValidationError("p95_budget_ms must be > 0")
-        if not (0.0 <= float(min_coverage_pct) <= 100.0):
+        if not (0.0 <= _finite_number(min_coverage_pct, "min_coverage_pct") <= 100.0):
             raise DomainValidationError("min_coverage_pct must be in [0, 100]")
 
-        resolved_stages = stages_dag or [
-            {"id": "lint", "depends_on": []},
-            {"id": "contract_diff", "depends_on": ["lint"]},
-            {"id": "idor_fuzz", "depends_on": ["contract_diff"]},
-            {"id": "load_gate", "depends_on": ["idor_fuzz"]},
-        ]
+        resolved_stages = (
+            stages_dag
+            if stages_dag is not None
+            else [
+                {"id": "lint", "depends_on": []},
+                {"id": "contract_diff", "depends_on": ["lint"]},
+                {"id": "idor_fuzz", "depends_on": ["contract_diff"]},
+                {"id": "load_gate", "depends_on": ["idor_fuzz"]},
+            ]
+        )
         topo_order = self._validate_stages_dag(resolved_stages)
 
         req_payload = {
@@ -136,24 +159,31 @@ class CiQualitySuiteService:
             "min_coverage_pct": float(min_coverage_pct),
             "stages_dag": resolved_stages,
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=tenant_id,
-            scope="f15:create_suite",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            return hit.response
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f15:create_suite",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                return hit.response
 
-        suite_id = f"cis_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        checksum = hmac_sha256_hex(
-            self._signing_secret,
-            canonical_json(
-                {"id": suite_id, "tenant_id": tenant_id, "version": 1, **req_payload}
-            ),
-        )
-        with self._db.connect() as conn:
+            suite_id = f"cis_{secrets.token_hex(12)}"
+            now = utc_now_iso()
+            checksum = hmac_sha256_hex(
+                self._signing_secret,
+                canonical_json(
+                    {
+                        "id": suite_id,
+                        "tenant_id": tenant_id,
+                        "version": 1,
+                        **req_payload,
+                    }
+                ),
+            )
             conn.execute(
                 """
                 INSERT INTO supervideodownloader_ci_quality_snapshots_f15
@@ -177,47 +207,49 @@ class CiQualitySuiteService:
                     now,
                 ),
             )
-            conn.commit()
             row = conn.execute(
                 "SELECT * FROM supervideodownloader_ci_quality_snapshots_f15 WHERE id = ? AND tenant_id = ?",
                 (suite_id, tenant_id),
             ).fetchone()
 
-        result = self._row_to_suite(row)
-        self._shared.save_idempotency(
-            tenant_id=tenant_id,
-            scope="f15:create_suite",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
-        )
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code="R13-F15",
-            operation="create_suite",
-            units=1.0,
-            cost_micro_usd=100,
-            metadata={"suite_id": suite_id},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F15_EVENT_TYPE,
-            source=F15_SOURCE,
-            subject=suite_id,
-            data={
-                "action": "ci_suite_created",
-                "suite_id": suite_id,
-                "suite_name": req_payload["suite_name"],
-            },
-        )
-        self._breaker.record_success(tenant_id)
-        return result
+            result = self._row_to_suite(row)
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f15:create_suite",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=result,
+                status_code=201,
+            )
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code="R13-F15",
+                operation="create_suite",
+                units=1.0,
+                cost_micro_usd=100,
+                metadata={"suite_id": suite_id},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F15_EVENT_TYPE,
+                source=F15_SOURCE,
+                subject=suite_id,
+                data={
+                    "action": "ci_suite_created",
+                    "suite_id": suite_id,
+                    "suite_name": req_payload["suite_name"],
+                },
+            )
+            self._breaker.record_success(tenant_id)
+            return result
 
     def list_suites(self, tenant_id: str) -> list[dict[str, Any]]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_ci_quality_snapshots_f15
@@ -229,7 +261,7 @@ class CiQualitySuiteService:
 
     def get_suite(self, tenant_id: str, suite_id: str) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM supervideodownloader_ci_quality_snapshots_f15 WHERE id = ? AND tenant_id = ?",
                 (suite_id, tenant_id),
@@ -251,7 +283,7 @@ class CiQualitySuiteService:
         status: str | None = None,
     ) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM supervideodownloader_ci_quality_snapshots_f15 WHERE id = ? AND tenant_id = ?",
                 (suite_id, tenant_id),
@@ -267,12 +299,12 @@ class CiQualitySuiteService:
             new_p95 = (
                 float(row["p95_budget_ms"])
                 if p95_budget_ms is None
-                else float(p95_budget_ms)
+                else _finite_number(p95_budget_ms, "p95_budget_ms")
             )
             new_cov = (
                 float(row["min_coverage_pct"])
                 if min_coverage_pct is None
-                else float(min_coverage_pct)
+                else _finite_number(min_coverage_pct, "min_coverage_pct")
             )
             new_stages = (
                 json.loads(row["stages_dag_json"]) if stages_dag is None else stages_dag
@@ -305,7 +337,7 @@ class CiQualitySuiteService:
                 """
                 UPDATE supervideodownloader_ci_quality_snapshots_f15
                 SET p95_budget_ms = ?, min_coverage_pct = ?, stages_dag_json = ?,
-                    status = ?, version = ?, audit_checksum = ?, updated_at = ?
+                    status = ?, version = ?, audit_checksum = ?, updated_at = ?, last_verdict = 'pending'
                 WHERE id = ? AND tenant_id = ? AND version = ?
                 """,
                 (
@@ -337,7 +369,7 @@ class CiQualitySuiteService:
         self, tenant_id: str, actor_id: str, suite_id: str, *, expected_version: int
     ) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT version FROM supervideodownloader_ci_quality_snapshots_f15 WHERE id = ? AND tenant_id = ?",
                 (suite_id, tenant_id),
@@ -383,93 +415,136 @@ class CiQualitySuiteService:
     ) -> dict[str, Any]:
         """Run deterministic OpenAPI field drift check, P95 load gate, coverage check, and IDOR fuzz check."""
         self._guard(tenant_id)
-        suite = self.get_suite(tenant_id, suite_id)
-        if not isinstance(baseline_contract, dict) or not isinstance(
-            candidate_contract, dict
+        if any(
+            not isinstance(contract, dict)
+            or not contract
+            or any(
+                not isinstance(k, str)
+                or not k.strip()
+                or not isinstance(v, str)
+                or not v.strip()
+                for k, v in contract.items()
+            )
+            for contract in (baseline_contract, candidate_contract)
         ):
             raise DomainValidationError(
-                "baseline_contract and candidate_contract must be dicts"
+                "Non-empty contract field/type maps are required."
             )
-        if not isinstance(latency_samples_ms, list) or not latency_samples_ms:
-            raise DomainValidationError(
-                "latency_samples_ms must be a non-empty list of numbers"
-            )
-        if not all(
-            isinstance(v, (int, float)) and v >= 0.0 for v in latency_samples_ms
+        if (
+            not isinstance(latency_samples_ms, list)
+            or not 1 <= len(latency_samples_ms) <= 10000
         ):
             raise DomainValidationError(
-                "latency_samples_ms must contain non-negative numbers"
+                "A bounded non-empty latency sample list is required."
             )
-        if not (0.0 <= float(coverage_pct) <= 100.0):
+        if any(_finite_number(v, "latency") < 0 for v in latency_samples_ms):
+            raise DomainValidationError("Latencies must be non-negative.")
+        if not 0 <= _finite_number(coverage_pct, "coverage_pct") <= 100:
             raise DomainValidationError("coverage_pct must be in [0, 100]")
-        if not isinstance(idor_probe_results, list):
-            raise DomainValidationError("idor_probe_results must be a list")
+        if (
+            not isinstance(idor_probe_results, list)
+            or not 1 <= len(idor_probe_results) <= 1000
+            or any(
+                not isinstance(probe, dict)
+                or not isinstance(probe.get("probe_id"), str)
+                or not probe["probe_id"].strip()
+                or type(probe.get("cross_tenant_leak")) is not bool
+                for probe in idor_probe_results
+            )
+            or len({probe["probe_id"] for probe in idor_probe_results})
+            != len(idor_probe_results)
+        ):
+            raise DomainValidationError(
+                "Unique, explicit cross-tenant probe results are required."
+            )
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM supervideodownloader_ci_quality_snapshots_f15 WHERE id=? AND tenant_id=?",
+                (suite_id, tenant_id),
+            ).fetchone()
+            if row is None:
+                raise ResourceNotFoundError("CI suite not found.")
+            suite = self._row_to_suite(row)
+            if suite["status"] != "active":
+                raise DomainValidationError("CI suite is not active.")
+            req_payload = {
+                "suite_id": suite_id,
+                "suite_version": suite["version"],
+                "baseline_contract": baseline_contract,
+                "candidate_contract": candidate_contract,
+                "latency_samples_ms": latency_samples_ms,
+                "coverage_pct": float(coverage_pct),
+                "idor_probe_results": idor_probe_results,
+            }
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f15:evaluate_gate",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                return hit.response
 
-        req_payload = {
-            "suite_id": suite_id,
-            "baseline_contract": baseline_contract,
-            "candidate_contract": candidate_contract,
-            "latency_samples_ms": latency_samples_ms,
-            "coverage_pct": float(coverage_pct),
-            "idor_probe_results": idor_probe_results,
-        }
-        hit = self._shared.check_idempotency(
-            tenant_id=tenant_id,
-            scope="f15:evaluate_gate",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            return hit.response
+            breaking_changes: list[str] = []
+            for field_name, old_type in sorted(baseline_contract.items()):
+                if field_name not in candidate_contract:
+                    breaking_changes.append(f"removed_field:{field_name}")
+                elif candidate_contract[field_name] != old_type:
+                    breaking_changes.append(
+                        f"type_changed:{field_name}:{old_type}->{candidate_contract[field_name]}"
+                    )
 
-        breaking_changes: list[str] = []
-        for field_name, old_type in sorted(baseline_contract.items()):
-            if field_name not in candidate_contract:
-                breaking_changes.append(f"removed_field:{field_name}")
-            elif candidate_contract[field_name] != old_type:
-                breaking_changes.append(
-                    f"type_changed:{field_name}:{old_type}->{candidate_contract[field_name]}"
-                )
+            sorted_lat = sorted(float(v) for v in latency_samples_ms)
+            idx = min(
+                len(sorted_lat) - 1, max(0, math.ceil(0.95 * len(sorted_lat)) - 1)
+            )
+            observed_p95 = sorted_lat[idx]
 
-        sorted_lat = sorted(float(v) for v in latency_samples_ms)
-        idx = min(len(sorted_lat) - 1, max(0, math.ceil(0.95 * len(sorted_lat)) - 1))
-        observed_p95 = sorted_lat[idx]
+            idor_violations = [
+                probe
+                for probe in idor_probe_results
+                if bool(probe.get("cross_tenant_leak"))
+            ]
 
-        idor_violations = [
-            probe
-            for probe in idor_probe_results
-            if bool(probe.get("cross_tenant_leak"))
-        ]
+            passed = (
+                len(breaking_changes) == 0
+                and len(idor_violations) == 0
+                and observed_p95 <= float(suite["p95_budget_ms"])
+                and float(coverage_pct) >= float(suite["min_coverage_pct"])
+            )
+            check_id = f"chk_{secrets.token_hex(12)}"
+            now = utc_now_iso()
+            report = {
+                "suite_version": suite["version"],
+                "contract_version": suite["contract_version"],
+                "evidence_sha256": hashlib.sha256(
+                    canonical_json(req_payload).encode()
+                ).hexdigest(),
+                "latency_sample_count": len(latency_samples_ms),
+                "probe_count": len(idor_probe_results),
+                "evidence_kind": "caller_reported",
+                "release_authoritative": False,
+                "breaking_changes": breaking_changes,
+                "observed_p95_ms": observed_p95,
+                "p95_budget_ms": float(suite["p95_budget_ms"]),
+                "coverage_pct": float(coverage_pct),
+                "min_coverage_pct": float(suite["min_coverage_pct"]),
+                "idor_violations_count": len(idor_violations),
+                "verdict": "passed" if passed else "failed",
+            }
+            verdict_hmac = hmac_sha256_hex(
+                self._signing_secret,
+                f"{check_id}|{tenant_id}|{suite_id}|{canonical_json(report)}",
+            )
 
-        passed = (
-            len(breaking_changes) == 0
-            and len(idor_violations) == 0
-            and observed_p95 <= float(suite["p95_budget_ms"])
-            and float(coverage_pct) >= float(suite["min_coverage_pct"])
-        )
-        check_id = f"chk_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        report = {
-            "breaking_changes": breaking_changes,
-            "observed_p95_ms": observed_p95,
-            "p95_budget_ms": float(suite["p95_budget_ms"]),
-            "coverage_pct": float(coverage_pct),
-            "min_coverage_pct": float(suite["min_coverage_pct"]),
-            "idor_violations_count": len(idor_violations),
-            "verdict": "passed" if passed else "failed",
-        }
-        verdict_hmac = hmac_sha256_hex(
-            self._signing_secret,
-            f"{check_id}|{tenant_id}|{suite_id}|{canonical_json(report)}",
-        )
-
-        with self._db.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO svd_b11_f15_contract_checks
                     (id, suite_id, tenant_id, check_kind, passed, observed_p95_ms,
                      breaking_changes_count, idor_violations_count, report_json, verdict_hmac, created_at)
-                VALUES (?, ?, ?, 'full_gate', ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, 'reported_gate', ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     check_id,
@@ -490,57 +565,59 @@ class CiQualitySuiteService:
                 SET last_verdict = ?, updated_at = ?
                 WHERE id = ? AND tenant_id = ?
                 """,
-                ("passed" if passed else "failed", now, suite_id, tenant_id),
+                ("advisory_passed" if passed else "failed", now, suite_id, tenant_id),
             )
-            conn.commit()
 
-        result = {
-            "id": check_id,
-            "suite_id": suite_id,
-            "tenant_id": tenant_id,
-            "passed": passed,
-            "observed_p95_ms": observed_p95,
-            "breaking_changes_count": len(breaking_changes),
-            "idor_violations_count": len(idor_violations),
-            "report": report,
-            "verdict_hmac": verdict_hmac,
-            "created_at": now,
-        }
-        self._shared.save_idempotency(
-            tenant_id=tenant_id,
-            scope="f15:evaluate_gate",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
-        )
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code="R13-F15",
-            operation="evaluate_quality_gate",
-            units=1.0,
-            cost_micro_usd=250,
-            metadata={"check_id": check_id, "passed": passed},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F15_EVENT_TYPE,
-            source=F15_SOURCE,
-            subject=check_id,
-            data={
-                "action": "quality_gate_evaluated",
+            result = {
+                "id": check_id,
                 "suite_id": suite_id,
+                "tenant_id": tenant_id,
                 "passed": passed,
-            },
-        )
-        return result
+                "observed_p95_ms": observed_p95,
+                "breaking_changes_count": len(breaking_changes),
+                "idor_violations_count": len(idor_violations),
+                "report": report,
+                "verdict_hmac": verdict_hmac,
+                "created_at": now,
+            }
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f15:evaluate_gate",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=result,
+                status_code=201,
+            )
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code="R13-F15",
+                operation="evaluate_quality_gate",
+                units=1.0,
+                cost_micro_usd=250,
+                metadata={"check_id": check_id, "passed": passed},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F15_EVENT_TYPE,
+                source=F15_SOURCE,
+                subject=check_id,
+                data={
+                    "action": "quality_gate_evaluated",
+                    "suite_id": suite_id,
+                    "passed": passed,
+                },
+            )
+            return result
 
     def list_checks(
         self, tenant_id: str, suite_id: str | None = None
     ) -> list[dict[str, Any]]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             if suite_id:
                 rows = conn.execute(
                     """
