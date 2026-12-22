@@ -92,6 +92,8 @@ def main():
             )["release_status"]
             == "held"
         )
+        receiver = directory / "receipt-spool"
+        receiver.mkdir(mode=0o700)
         for event_type in (F02_TYPE, F08_TYPE):
             configured = bridge.create_bridge(
                 "fixture",
@@ -122,6 +124,68 @@ def main():
                 command, env=env, capture_output=True, text=True, check=True
             )
             assert json.loads(repeated.stdout) == {"queued": 0, "ignored": 0}
+            run = bridge.list_runs("fixture", configured["id"])[0]
+            deliver = [
+                sys.executable,
+                "-m",
+                "core.prod_batch11.f13_local_delivery",
+                "--database",
+                str(db),
+                "--tenant",
+                "fixture",
+                "--bridge",
+                configured["id"],
+                "--run",
+                run["id"],
+                "--expected-version",
+                "1",
+                "--receiver",
+                str(receiver),
+            ]
+            pending = subprocess.run(
+                deliver, env=env, capture_output=True, text=True, check=True
+            )
+            assert json.loads(pending.stdout)["status"] == "local_pending"
+            notice = receiver / (run["id"] + ".notice.json")
+            message = json.loads(notice.read_bytes())
+            assert (
+                message["release_status"] == "held"
+                and message["event_type"] == event_type
+            )
+            assert set(message) == {
+                "run_id",
+                "source_event_id",
+                "event_type",
+                "lifecycle_action",
+                "release_status",
+            }
+            # The fixture receiver durably acknowledges the opaque event, not the artifact.
+            receipt = receiver / (run["id"] + ".receipt.json")
+            temp = receiver / "receipt.tmp"
+            with temp.open("w", encoding="utf-8") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                json.dump({"run_id": run["id"], "accepted": True}, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, receipt)
+            fd = os.open(receiver, os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            ack = subprocess.run(
+                deliver, env=env, capture_output=True, text=True, check=True
+            )
+            assert json.loads(ack.stdout) == {
+                "run_id": run["id"],
+                "status": "local_acknowledged",
+                "attempt_count": 1,
+            }
+            replay = subprocess.run(
+                deliver, env=env, capture_output=True, text=True, check=True
+            )
+            assert replay.stdout == ack.stdout
+
         with closing(SqliteAuthRepository(db)) as auth:
             _, key = auth.issue_api_key(
                 tenant_id="fixture", actor_id="viewer", roles=["viewer"]
@@ -136,7 +200,9 @@ def main():
             [
                 sys.executable,
                 "-m",
-                "core.prod_batch11.f11_usage_routes",
+                "core.prod_platform",
+                "serve",
+                "--f11-usage",
                 "--database",
                 str(db),
                 "--port",
@@ -178,7 +244,7 @@ def main():
                     sum(
                         x["runs"]
                         for x in result["workflow_runs"]
-                        if x["run_status"] == "queued"
+                        if x["run_status"] == "local_acknowledged"
                     )
                     == 2
                 )
@@ -201,7 +267,7 @@ def main():
                 child.wait(timeout=5)
         assert path.read_bytes() == data
     print(
-        "Lifecycle smoke passed: source verification, queued bridge replay, authenticated read-only usage and isolation."
+        "Lifecycle smoke passed: source verification, local held receipt, restart/replay, authenticated read-only usage and isolation."
     )
 
 
