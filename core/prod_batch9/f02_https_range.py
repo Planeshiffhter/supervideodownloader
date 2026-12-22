@@ -124,6 +124,30 @@ def _get_range(
         return bytes(data)
 
 
+def validate_exact_asset_url(approved_url: str) -> tuple[str, int, str]:
+    try:
+        clean = validate_public_https_url(approved_url)
+        target = urlsplit(clean)
+        host = target.hostname or ""
+        port = target.port if target.port is not None else 443
+    except ValueError as error:
+        raise DomainValidationError("Invalid approved HTTPS source.") from error
+    if (
+        clean != approved_url
+        or not _HOST.fullmatch(host)
+        or ".." in host
+        or not 1 <= port <= 65535
+        or target.username is not None
+        or target.password is not None
+        or "?" in clean
+        or "#" in clean
+        or "\\" in clean
+        or any(ord(char) < 33 or ord(char) > 126 for char in clean)
+    ):
+        raise DomainValidationError("A credential-free exact HTTPS URL is required.")
+    return host, port, target.path or "/"
+
+
 class ApprovedHttpsRangeReader:
     """Read bounded ranges from one exact URL, using system TLS trust.
 
@@ -134,36 +158,18 @@ class ApprovedHttpsRangeReader:
     """
 
     def __init__(self, approved_url: str, *, total_bytes: int, etag: str):
-        try:
-            clean = validate_public_https_url(approved_url)
-            target = urlsplit(clean)
-            host = target.hostname or ""
-            port = target.port if target.port is not None else 443
-        except ValueError as error:
-            raise DomainValidationError("Invalid approved HTTPS source.") from error
+        host, port, path = validate_exact_asset_url(approved_url)
         if (
-            clean != approved_url
-            or not _HOST.fullmatch(host)
-            or ".." in host
-            or not 1 <= port <= 65535
-            or target.username is not None
-            or target.password is not None
-            or "?" in clean
-            or "#" in clean
-            or "\\" in clean
-            or any(ord(char) < 33 or ord(char) > 126 for char in clean)
-            or not isinstance(etag, str)
+            not isinstance(etag, str)
             or not _STRONG_ETAG.fullmatch(etag)
             or type(total_bytes) is not int
             or not 1 <= total_bytes <= 2**63 - 1
         ):
-            raise DomainValidationError(
-                "A credential-free exact HTTPS URL, size and strong ETag are required."
-            )
-        self._approved_url = clean
+            raise DomainValidationError("A size and strong ETag are required.")
+        self._approved_url = approved_url
         self._host = host
         self._port = port
-        self._target = target.path or "/"
+        self._target = path
         self._total_bytes = total_bytes
         self._etag = etag
         self._context = ssl.create_default_context()

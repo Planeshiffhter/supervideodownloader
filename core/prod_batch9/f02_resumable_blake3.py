@@ -366,12 +366,16 @@ class ResumableBlake3FetcherService:
         self._db.circuit_breaker.record_success(tenant)
         return 201, record
 
-    def list_fetches(self, *, tenant_id: str) -> list[dict[str, Any]]:
+    def list_fetches(
+        self, *, tenant_id: str, limit: int | None = None
+    ) -> list[dict[str, Any]]:
         tenant = _validate_non_empty_str(tenant_id, "tenant_id")
         self._db.rate_limiter.consume(tenant)
         self._db.circuit_breaker.check(tenant)
 
-        with self._db.connect() as conn:
+        if limit is not None:
+            _validate_positive_int(limit, "limit")
+        with closing(self._db.connect()) as conn:
             rows = conn.execute(
                 """
                 SELECT id, tenant_id, idempotency_key, source_url, dataset_name,
@@ -380,13 +384,32 @@ class ResumableBlake3FetcherService:
                        audit_checksum, version, created_at, updated_at
                 FROM supervideodownloader_core_f02_state_f02
                 WHERE tenant_id = ?
-                ORDER BY created_at DESC, id DESC
+                ORDER BY created_at DESC, id DESC LIMIT ?
                 """,
-                (tenant,),
+                (tenant, limit if limit is not None else -1),
             ).fetchall()
 
         self._db.circuit_breaker.record_success(tenant)
         return [self._row_to_fetch(row) for row in rows]
+
+    def get_fetch_status(self, *, tenant_id: str, fetch_id: str) -> dict[str, Any]:
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        clean_id = _validate_non_empty_str(fetch_id, "fetch_id")
+        self._db.rate_limiter.consume(tenant)
+        self._db.circuit_breaker.check(tenant)
+        with closing(self._db.connect()) as conn:
+            row = conn.execute(
+                """
+                SELECT id, dataset_name, total_bytes, bytes_verified, status, version
+                FROM supervideodownloader_core_f02_state_f02
+                WHERE tenant_id = ? AND id = ?
+                """,
+                (tenant, clean_id),
+            ).fetchone()
+        if row is None:
+            raise ResourceNotFoundError("Fetch not found for this tenant.")
+        self._db.circuit_breaker.record_success(tenant)
+        return dict(row)
 
     def get_fetch(self, *, tenant_id: str, fetch_id: str) -> dict[str, Any]:
         tenant = _validate_non_empty_str(tenant_id, "tenant_id")
@@ -1136,7 +1159,8 @@ class ResumableBlake3FetcherService:
             new_status = candidate
 
         now = utc_now_iso()
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT id, tenant_id, idempotency_key, source_url, dataset_name,
@@ -1158,6 +1182,11 @@ class ResumableBlake3FetcherService:
                     f"Version mismatch for fetch '{clean_id}': "
                     f"expected {clean_expected_version}, got {row['version']}.",
                     current_version=row["version"],
+                )
+
+            if row["status"] in {"completed", "cancelled"}:
+                raise DomainValidationError(
+                    "Terminal fetches cannot be reopened.", code="FETCH_NOT_WRITABLE"
                 )
 
             final_concurrency = (
@@ -1226,31 +1255,36 @@ class ResumableBlake3FetcherService:
                 (tenant, clean_id),
             ).fetchone()
 
-        checkpoints = self._fetch_checkpoints(tenant, clean_id)
-        self._db.record_usage(
-            tenant_id=tenant,
-            actor_id=actor,
-            feature_id=FEATURE_ID,
-            resource_id=clean_id,
-            operation="update_backpressure",
-            units=1.0,
-            unit_kind="ops",
-            metadata={"worker_concurrency": final_concurrency, "status": final_status},
-        )
-        self._db.emit_cloudevent(
-            event_type=CLOUDEVENT_TYPE,
-            source=CLOUDEVENT_SOURCE,
-            subject=clean_id,
-            tenant_id=tenant,
-            actor_id=actor,
-            data={
-                "action": "update_backpressure",
-                "fetch_id": clean_id,
-                "worker_concurrency": final_concurrency,
-                "status": final_status,
-                "version": next_version,
-            },
-        )
+            checkpoints = self._fetch_checkpoints(tenant, clean_id, connection=conn)
+            self._db.record_usage(
+                connection=conn,
+                tenant_id=tenant,
+                actor_id=actor,
+                feature_id=FEATURE_ID,
+                resource_id=clean_id,
+                operation="update_backpressure",
+                units=1.0,
+                unit_kind="ops",
+                metadata={
+                    "worker_concurrency": final_concurrency,
+                    "status": final_status,
+                },
+            )
+            self._db.emit_cloudevent(
+                connection=conn,
+                event_type=CLOUDEVENT_TYPE,
+                source=CLOUDEVENT_SOURCE,
+                subject=clean_id,
+                tenant_id=tenant,
+                actor_id=actor,
+                data={
+                    "action": "update_backpressure",
+                    "fetch_id": clean_id,
+                    "worker_concurrency": final_concurrency,
+                    "status": final_status,
+                    "version": next_version,
+                },
+            )
         self._db.circuit_breaker.record_success(tenant)
         return self._row_to_fetch(updated_row, checkpoints=checkpoints)
 

@@ -1,0 +1,218 @@
+"""HTTP queue contract and cancellation with persisted tenant credentials."""
+
+from contextlib import closing
+import sqlite3
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from app.services.prod_auth_guard import SqliteAuthRepository
+from core.prod_batch9.f02_runtime import configure_f02
+from core.prod_batch9.f02_routes import FETCH_COLLECTION, FETCH_STATUS, FETCH_CANCEL
+from core.prod_batch9.f02_resumable_blake3 import ResumableBlake3FetcherService
+from core.prod_batch9.repositories import Batch9SqliteDatabase, blake2b_256_hex
+
+BODY = {
+    "source_url": "https://models.example.com/data.bin",
+    "dataset_name": "fixture",
+    "total_bytes": 10,
+    "chunk_size_bytes": 4,
+    "expected_blake2b_256": blake2b_256_hex(b"abcdefghij"),
+}
+
+
+async def test_f02_mounted_queue_auth_idempotency_and_cancellation(
+    tmp_path, monkeypatch
+):
+    database = tmp_path / "http-queue.db"
+    monkeypatch.setenv("SVD_SIGNING_SECRET", "s" * 32)
+    monkeypatch.setenv("SVD_ENCRYPTION_KEY", "e" * 32)
+    with closing(SqliteAuthRepository(database)) as auth:
+        operator = auth.issue_api_key(
+            tenant_id="tenant", actor_id="operator", roles=["operator"]
+        )[1]
+        viewer = auth.issue_api_key(
+            tenant_id="tenant", actor_id="viewer", roles=["viewer"]
+        )[1]
+        foreign = auth.issue_api_key(
+            tenant_id="other", actor_id="other", roles=["operator"]
+        )[1]
+
+    credentials = {
+        "Authorization": f"Bearer {operator}",
+        "Idempotency-Key": "fixture-job",
+    }
+    view = {"Authorization": f"Bearer {viewer}"}
+    other = {"Authorization": f"Bearer {foreign}"}
+    app = web.Application()
+    configure_f02(app, database)
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.post(FETCH_COLLECTION, json=BODY)).status == 401
+        assert (
+            await client.post(FETCH_COLLECTION, json=BODY, headers=view)
+        ).status == 403
+        for invalid in (
+            {"tenant_id": "other"},
+            {"chunk_size_bytes": True},
+            {"source_url": BODY["source_url"] + "?token=fixture"},
+            {"source_url": "https://["},
+            {"expected_blake2b_256": "bad"},
+            {"total_bytes": 1_000_000, "chunk_size_bytes": 1},
+        ):
+            bad = await client.post(
+                FETCH_COLLECTION, json=BODY | invalid, headers=credentials
+            )
+            assert bad.status == 400
+        created = await client.post(FETCH_COLLECTION, json=BODY, headers=credentials)
+        assert created.status == 201
+        result = await created.json()
+        assert result["status"] == "queued"
+        assert result["version"] == 1
+        assert result["bytes_verified"] == 0
+        assert "payload" not in result and "source_url" not in result
+        status_path = FETCH_STATUS.format(fetch_id=result["id"])
+        cancel_path = FETCH_CANCEL.format(fetch_id=result["id"])
+        assert created.headers["Location"] == status_path
+        replay = await client.post(FETCH_COLLECTION, json=BODY, headers=credentials)
+        assert await replay.json() == result
+        conflict = await client.post(
+            FETCH_COLLECTION,
+            json=BODY | {"dataset_name": "different"},
+            headers=credentials,
+        )
+        assert conflict.status == 409
+        assert (await client.get(status_path, headers=other)).status == 404
+        status = await client.get(status_path, headers=view)
+        assert status.headers["Cache-Control"] == "no-store"
+        assert await status.json() == result
+        listed = await client.get(FETCH_COLLECTION, headers=view)
+        assert (await listed.json())["items"] == [result]
+        listed_other = await client.get(FETCH_COLLECTION, headers=other)
+        assert (await listed_other.json())["items"] == []
+
+        for credentials2, code in ((view, 403), (other, 404)):
+            denied = await client.post(
+                cancel_path, json={"expected_version": 1}, headers=credentials2
+            )
+            assert denied.status == code
+        stale = await client.post(
+            cancel_path, json={"expected_version": 2}, headers=credentials
+        )
+        assert stale.status == 409
+        cancelled = await client.post(
+            cancel_path, json={"expected_version": 1}, headers=credentials
+        )
+        assert cancelled.status == 200
+        assert (await cancelled.json())["status"] == "cancelled"
+        assert (await (await client.get(status_path, headers=view)).json())[
+            "status"
+        ] == "cancelled"
+
+
+def test_cancel_rollback_and_terminal_write_protection(tmp_path):
+    db = Batch9SqliteDatabase(
+        tmp_path / "cancel.db", signing_secret="s" * 32, encryption_key="e" * 32
+    )
+    svc = ResumableBlake3FetcherService(db)
+    identity = {"tenant_id": "tenant", "actor_id": "operator"}
+    _, job = svc.create_fetch(**identity, **BODY)
+    args = dict(**identity, fetch_id=job["id"], expected_version=job["version"])
+    with db.connect() as conn:
+        conn.execute("""
+            CREATE TRIGGER fail_cancel_event BEFORE INSERT ON svd_b9_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT, 'forced cancellation outbox failure'); END
+        """)
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.update_backpressure(**args, status="cancelled")
+    assert svc.get_fetch(tenant_id="tenant", fetch_id=job["id"])["status"] == "queued"
+    with db.connect() as conn:
+        conn.execute("DROP TRIGGER fail_cancel_event")
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b9_usage_ledger WHERE operation = 'update_backpressure'"
+            ).fetchone()[0]
+            == 0
+        )
+    stopped = svc.update_backpressure(**args, status="cancelled")
+    from core.prod_batch9.repositories import DomainValidationError
+
+    with pytest.raises(DomainValidationError):
+        svc.update_backpressure(
+            **(args | {"expected_version": stopped["version"]}), status="queued"
+        )
+
+
+async def test_authenticated_queue_operator_worker_and_progress_share_database(
+    tmp_path, monkeypatch
+):
+    import os
+    from core.prod_batch9 import f02_resumable_blake3 as feature
+    from core.prod_batch9.f02_worker import run_one
+
+    database = tmp_path / "shared-queue.db"
+    monkeypatch.setenv("SVD_SIGNING_SECRET", "s" * 32)
+    monkeypatch.setenv("SVD_ENCRYPTION_KEY", "e" * 32)
+    with closing(SqliteAuthRepository(database)) as auth:
+        key = auth.issue_api_key(
+            tenant_id="tenant", actor_id="operator", roles=["operator"]
+        )[1]
+    headers = {"Authorization": f"Bearer {key}", "Idempotency-Key": "worker-flow"}
+    calls = []
+
+    class Reader:
+        def __init__(self, url, *, total_bytes, etag):
+            assert url == BODY["source_url"] and total_bytes == 10 and etag == '"v1"'
+
+        def __call__(self, url, offset, length):
+            assert url == BODY["source_url"]
+            calls.append((offset, length))
+            return b"abcdefghij"[offset : offset + length]
+
+    monkeypatch.setattr(feature, "ApprovedHttpsRangeReader", Reader)
+    app = web.Application()
+    configure_f02(app, database)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(FETCH_COLLECTION, json=BODY, headers=headers)
+        assert response.status == 201
+        job = await response.json()
+        detail = FETCH_STATUS.format(fetch_id=job["id"])
+        storage = tmp_path / "private"
+        storage.mkdir(mode=0o700)
+        storage.chmod(0o700)
+        worker_service = ResumableBlake3FetcherService(
+            Batch9SqliteDatabase(
+                database, signing_secret="s" * 32, encryption_key="e" * 32
+            )
+        )
+        args = dict(
+            tenant_id="tenant",
+            fetch_id=job["id"],
+            approved_url=BODY["source_url"],
+            etag='"v1"',
+            output_dir=storage,
+        )
+        if os.name != "posix":
+            with pytest.raises(OSError):
+                run_one(worker_service, **args, expected_version=job["version"])
+            assert not calls
+            return
+        first = run_one(
+            worker_service, **args, expected_version=job["version"], max_chunks=1
+        )
+        current = await (await client.get(detail, headers=headers)).json()
+        assert (current["status"], current["version"], current["bytes_verified"]) == (
+            "streaming",
+            first["version"],
+            4,
+        )
+        final = run_one(worker_service, **args, expected_version=current["version"])
+        current = await (await client.get(detail, headers=headers)).json()
+        assert (current["status"], current["version"], current["bytes_verified"]) == (
+            "completed",
+            final["version"],
+            10,
+        )
+        assert "private_artifact" not in current
+        assert (storage / final["private_artifact"]).read_bytes() == b"abcdefghij"
+        assert calls == [(0, 4), (4, 4), (8, 2)]
