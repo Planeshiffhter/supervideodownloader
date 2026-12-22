@@ -14,6 +14,7 @@ from collections.abc import Callable
 from contextlib import closing, nullcontext
 from typing import Any, BinaryIO
 
+from core.prod_batch9.f02_https_range import ApprovedHttpsRangeReader, MAX_RANGE_BYTES
 from core.prod_batch9.repositories import (
     Batch9SqliteDatabase,
     DomainValidationError,
@@ -34,7 +35,6 @@ IDEMPOTENCY_SCOPE_CREATE = "r13_f02:create_fetch"
 
 MIN_WORKER_CONCURRENCY = 1
 MAX_WORKER_CONCURRENCY = 128
-MAX_LOCAL_RANGE_BYTES = 8 * 1024**2
 MAX_RANGES_PER_PASS = 16
 HEX_64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 ALLOWED_STATUSES = frozenset(
@@ -728,6 +728,123 @@ class ResumableBlake3FetcherService:
                 current_version=latest["version"],
             )
 
+    def _bind_https_etag(
+        self, *, tenant: str, actor: str, fetch_id: str, version: int, etag: str
+    ) -> int:
+        """Persist a source-version binding before any bytes are requested."""
+        etag_hash = sha256_hex(etag.encode("ascii"))
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM supervideodownloader_core_f02_state_f02 WHERE tenant_id = ? AND id = ?",
+                (tenant, fetch_id),
+            ).fetchone()
+            if row is None:
+                raise ResourceNotFoundError("Fetch not found for this tenant.")
+            if row["version"] != version:
+                raise OptimisticLockError(
+                    "Fetch changed before HTTPS source binding.",
+                    current_version=row["version"],
+                )
+            if row["status"] not in {"queued", "streaming", "verifying"}:
+                raise DomainValidationError(
+                    "Fetch is not writable.", code="FETCH_NOT_WRITABLE"
+                )
+            payload = json.loads(row["payload_json"])
+            if "https_etag_sha256" in payload:
+                if not hmac.compare_digest(payload["https_etag_sha256"], etag_hash):
+                    raise DomainValidationError(
+                        "Approved HTTPS source version changed.",
+                        code="HTTPS_SOURCE_VERSION_CONFLICT",
+                    )
+                return version
+            payload["https_etag_sha256"] = etag_hash
+            version += 1
+            checksum = self._compute_audit_checksum(
+                fetch_id=fetch_id,
+                tenant_id=tenant,
+                source_url=row["source_url"],
+                dataset_name=row["dataset_name"],
+                total_bytes=row["total_bytes"],
+                chunk_size_bytes=row["chunk_size_bytes"],
+                worker_concurrency=row["worker_concurrency"],
+                expected_blake2b_256=row["expected_blake2b_256"],
+                bytes_verified=row["bytes_verified"],
+                status=row["status"],
+                version=version,
+            )
+            conn.execute(
+                """
+                UPDATE supervideodownloader_core_f02_state_f02
+                SET payload_json = ?, audit_checksum = ?, version = ?, updated_at = ?
+                WHERE tenant_id = ? AND id = ?
+                """,
+                (
+                    canonical_json(payload),
+                    checksum,
+                    version,
+                    utc_now_iso(),
+                    tenant,
+                    fetch_id,
+                ),
+            )
+            self._db.emit_cloudevent(
+                connection=conn,
+                event_type=CLOUDEVENT_TYPE,
+                source=CLOUDEVENT_SOURCE,
+                subject=fetch_id,
+                tenant_id=tenant,
+                actor_id=actor,
+                data={
+                    "action": "https_source_bound",
+                    "fetch_id": fetch_id,
+                    "version": version,
+                },
+            )
+            return version
+
+    def run_https_resume(
+        self,
+        *,
+        tenant_id: str,
+        actor_id: str,
+        fetch_id: str,
+        expected_version: int,
+        artifact: BinaryIO,
+        approved_url: str,
+        etag: str,
+        max_chunks: int = MAX_RANGES_PER_PASS,
+    ) -> dict[str, Any]:
+        """Run a pass against one explicitly operator-approved HTTPS source."""
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        actor = _validate_non_empty_str(actor_id, "actor_id")
+        clean_id = _validate_non_empty_str(fetch_id, "fetch_id")
+        version = _validate_positive_int(expected_version, "expected_version")
+        if _validate_positive_int(max_chunks, "max_chunks") > MAX_RANGES_PER_PASS:
+            raise DomainValidationError("Pass exceeds the local range count limit.")
+        fetch = self.get_fetch(tenant_id=tenant, fetch_id=clean_id)
+        if fetch["version"] != version:
+            raise OptimisticLockError(
+                "Fetch changed before HTTPS resume.", current_version=fetch["version"]
+            )
+        if fetch["source_url"] != approved_url:
+            raise SSRFBlockedError("Fetch URL is not the approved source URL.")
+        reader = ApprovedHttpsRangeReader(
+            approved_url, total_bytes=fetch["total_bytes"], etag=etag
+        )
+        version = self._bind_https_etag(
+            tenant=tenant, actor=actor, fetch_id=clean_id, version=version, etag=etag
+        )
+        return self.run_resume(
+            tenant_id=tenant,
+            actor_id=actor,
+            fetch_id=clean_id,
+            expected_version=version,
+            artifact=artifact,
+            read_range=reader,
+            max_chunks=max_chunks,
+        )
+
     def run_resume(
         self,
         *,
@@ -764,7 +881,7 @@ class ResumableBlake3FetcherService:
             )
         chunk_size = fetch["chunk_size_bytes"]
         total = fetch["total_bytes"]
-        if chunk_size > MAX_LOCAL_RANGE_BYTES:
+        if chunk_size > MAX_RANGE_BYTES:
             raise DomainValidationError("Chunk exceeds the local worker byte limit.")
         fd = artifact.fileno()
         metadata = os.fstat(fd)
