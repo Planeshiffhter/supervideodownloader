@@ -146,7 +146,7 @@ class TelemetryMeteringService:
         checksum = self._compute_checksum(
             {"id": window_id, "tenant_id": tenant_id, "version": 1, **req_payload}
         )
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO supervideodownloader_telemetry_slo_windows_f11
@@ -210,7 +210,7 @@ class TelemetryMeteringService:
 
     def list_slo_windows(self, tenant_id: str) -> list[dict[str, Any]]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_telemetry_slo_windows_f11
@@ -250,7 +250,7 @@ class TelemetryMeteringService:
         status: str | None = None,
     ) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM supervideodownloader_telemetry_slo_windows_f11 WHERE id = ? AND tenant_id = ?",
                 (window_id, tenant_id),
@@ -362,7 +362,7 @@ class TelemetryMeteringService:
         self, tenant_id: str, actor_id: str, window_id: str, *, expected_version: int
     ) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT version FROM supervideodownloader_telemetry_slo_windows_f11 WHERE id = ? AND tenant_id = ?",
                 (window_id, tenant_id),
@@ -549,6 +549,8 @@ class TelemetryMeteringService:
 
         Date bounds are UTC days, start inclusive/end exclusive. Aggregate
         operations and unit kinds independently from one consistent snapshot.
+        F01 verified held bytes measure artifact size, not network or billable bytes.
+        No cross-feature sum: a later scan can count the same content again.
         """
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise DomainValidationError("Tenant required.")
@@ -567,6 +569,7 @@ class TelemetryMeteringService:
         with closing(self._db.connect()) as conn:
             conn.execute("BEGIN")
             for table, feature in (
+                ("svd_b9_usage_ledger", "R13-F01"),
                 ("svd_b9_usage_ledger", "R13-F02"),
                 ("svd_b10_usage_ledger", "R13-F08"),
             ):
@@ -606,7 +609,7 @@ class TelemetryMeteringService:
         self, tenant_id: str, window_id: str | None = None
     ) -> list[dict[str, Any]]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             if window_id:
                 rows = conn.execute(
                     """

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import pytest
@@ -53,7 +54,7 @@ def test_invalid_telemetry_cannot_leave_partial_metering_state(tmp_path):
     ):
         with pytest.raises(DomainValidationError):
             svc.ingest_span(*args, **(data | invalid), idempotency_key="retryable")
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         assert (
             conn.execute("SELECT count(*) FROM svd_b11_f11_span_samples").fetchone()[0]
             == 0
@@ -68,7 +69,7 @@ def test_invalid_telemetry_cannot_leave_partial_metering_state(tmp_path):
         *args, **data, cost_usd=0.000249, idempotency_key="retryable"
     )
     assert accepted["sampled"] is True
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         assert (
             conn.execute(
                 "SELECT cost_micro_usd FROM svd_b11_usage_ledger WHERE operation = 'ingest_span'"
@@ -100,14 +101,14 @@ def test_span_outbox_failure_rolls_back_and_parallel_retry_meters_once(tmp_path)
     keys = (
         "SELECT count(*) FROM svd_b11_idempotency_keys WHERE scope = 'f11:ingest_span'"
     )
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         conn.execute("""
             CREATE TRIGGER fail_span_outbox BEFORE INSERT ON svd_b11_cloudevents_outbox
             BEGIN SELECT RAISE(ABORT, 'forced span outbox failure'); END
         """)
     with pytest.raises(sqlite3.IntegrityError, match="forced span outbox failure"):
         ingest()
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         assert [conn.execute(sql).fetchone()[0] for sql in (spans, usage, keys)] == [
             0,
             0,
@@ -120,7 +121,7 @@ def test_span_outbox_failure_rolls_back_and_parallel_retry_meters_once(tmp_path)
             future.result() for future in (pool.submit(ingest), pool.submit(ingest))
         ]
     assert first == second
-    with db.connect() as conn:
+    with closing(db.connect()) as conn, conn:
         assert [conn.execute(sql).fetchone()[0] for sql in (spans, usage, keys)] == [
             1,
             1,
@@ -136,7 +137,6 @@ def test_span_outbox_failure_rolls_back_and_parallel_retry_meters_once(tmp_path)
 
 
 async def test_authenticated_usage_read_is_scoped_and_never_recharges(tmp_path):
-    from contextlib import closing
     from datetime import UTC, datetime, timedelta
 
     from aiohttp import web
@@ -164,6 +164,15 @@ async def test_authenticated_usage_read_is_scoped_and_never_recharges(tmp_path):
         db9.record_usage(
             tenant_id=tenant,
             actor_id="operator",
+            feature_id="R13-F01",
+            resource_id="fixture",
+            operation="verified_held_artifact",
+            units=units + 1,
+            unit_kind="bytes",
+        )
+        db9.record_usage(
+            tenant_id=tenant,
+            actor_id="operator",
             feature_id="R13-F02",
             resource_id="fixture",
             operation="checkpoint_chunk",
@@ -179,7 +188,7 @@ async def test_authenticated_usage_read_is_scoped_and_never_recharges(tmp_path):
             units=units,
             unit_kind="bytes",
         )
-    with db11.connect() as conn:
+    with closing(db11.connect()) as conn, conn:
         baseline = conn.execute("SELECT count(*) FROM svd_b11_usage_ledger").fetchone()[
             0
         ]
@@ -231,6 +240,7 @@ async def test_authenticated_usage_read_is_scoped_and_never_recharges(tmp_path):
             result = await response.json()
             assert result["billing_authoritative"] is False
             assert [(x["feature_id"], x["units"]) for x in result["usage"]] == [
+                ("R13-F01", 5.0),
                 ("R13-F02", 4.0),
                 ("R13-F08", 4.0),
             ]
@@ -247,8 +257,8 @@ async def test_authenticated_usage_read_is_scoped_and_never_recharges(tmp_path):
                     headers={"Authorization": f"Bearer {other}"},
                 )
             ).json()
-            assert [x["units"] for x in foreign["usage"]] == [999.0, 999.0]
-    with db11.connect() as conn:
+            assert [x["units"] for x in foreign["usage"]] == [1000.0, 999.0, 999.0]
+    with closing(db11.connect()) as conn, conn:
         assert (
             conn.execute("SELECT count(*) FROM svd_b11_usage_ledger").fetchone()[0]
             == baseline
@@ -262,7 +272,6 @@ async def test_authenticated_usage_read_is_scoped_and_never_recharges(tmp_path):
 async def test_usage_runtime_mount_validates_secrets_and_closes_auth(
     tmp_path, monkeypatch
 ):
-    from contextlib import closing
     from datetime import UTC, datetime, timedelta
 
     from aiohttp import web
