@@ -440,3 +440,67 @@ def test_scan_outbox_failure_does_not_commit_a_verdict_or_usage(tmp_path):
             ).fetchone()[0]
             == 0
         )
+
+
+def test_verified_stream_binds_digest_policy_and_retry_atomically(tmp_path):
+    db, svc = _make_service(tmp_path)
+    _, scanner = svc.create_scanner(
+        tenant_id="tenant", actor_id="operator", scanner_name="fixture"
+    )
+    data = b"authorized fixture bytes"
+    args = dict(
+        tenant_id="tenant",
+        actor_id="operator",
+        scanner_id=scanner["id"],
+        artifact_name="artifact-1",
+        size_bytes=len(data),
+        expected_sha256=sha256_hex(data),
+        expected_policy_version=scanner["version"],
+        idempotency_key="transfer-job-policy1",
+    )
+    with pytest.raises(DomainValidationError) as mismatch:
+        svc.scan_stream(**args, artifact=BytesIO(b"x" * len(data)))
+    assert mismatch.value.code == "SCAN_DIGEST_MISMATCH"
+    with db.connect() as conn:
+        assert conn.execute(f"SELECT count(*) FROM {RECORDS_TABLE}").fetchone()[0] == 0
+        conn.execute("""
+          CREATE TRIGGER fail_verified_scan_event BEFORE INSERT ON svd_b10_cloudevents_outbox
+          BEGIN SELECT RAISE(ABORT, 'fixture failure'); END
+        """)
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.scan_stream(**args, artifact=BytesIO(data))
+    with db.connect() as conn:
+        assert conn.execute(f"SELECT count(*) FROM {RECORDS_TABLE}").fetchone()[0] == 0
+        conn.execute("DROP TRIGGER fail_verified_scan_event")
+    first = svc.scan_stream(**args, artifact=BytesIO(data))
+    assert first["policy_version"] == 1 and first["artifact_size_bytes"] == len(data)
+    assert svc.scan_stream(**args, artifact=BytesIO(data)) == first
+    with pytest.raises(DomainValidationError) as conflict:
+        svc.scan_stream(
+            **(args | {"artifact_name": "different"}), artifact=BytesIO(data)
+        )
+    assert conflict.value.code == "IDEMPOTENCY_CONFLICT"
+    with db.connect() as conn:
+        assert conn.execute(f"SELECT count(*) FROM {RECORDS_TABLE}").fetchone()[0] == 1
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b10_usage_ledger WHERE operation = 'scan_artifact'"
+            ).fetchone()[0]
+            == 1
+        )
+    updated = svc.update_scanner(
+        tenant_id="tenant",
+        actor_id="operator",
+        scanner_id=scanner["id"],
+        expected_version=1,
+        blocked_hashes=[sha256_hex(data)],
+    )
+    with pytest.raises(OptimisticLockError):
+        svc.scan_stream(**args, artifact=BytesIO(data))
+    new_args = args | {
+        "expected_policy_version": updated["version"],
+        "idempotency_key": "transfer-job-policy2",
+    }
+    assert (
+        svc.scan_stream(**new_args, artifact=BytesIO(data))["verdict"] == "quarantined"
+    )
