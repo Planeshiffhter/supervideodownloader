@@ -200,14 +200,21 @@ class S3MultipartService:
         gbps = (total_completed_bytes * 8.0) / (elapsed * 1_000_000_000.0)
         return round(gbps, 6)
 
-    @staticmethod
-    def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    def _row_to_dict(self, row: sqlite3.Row) -> dict[str, Any]:
         completed_parts: dict[str, dict[str, Any]] = json.loads(
             row["completed_parts_json"]
         )
+        exact_size = self._db.conn.execute(
+            "SELECT total_bytes FROM svd_b1_multipart_sizes WHERE tenant_id=? AND upload_id=?",
+            (row["tenant_id"], row["upload_id"]),
+        ).fetchone()
         total_parts = int(row["total_parts"])
         composite_sha256: str | None = None
-        if len(completed_parts) == total_parts and total_parts > 0:
+        if (
+            exact_size is not None
+            and len(completed_parts) == total_parts
+            and total_parts > 0
+        ):
             ordered = "".join(
                 str(completed_parts[str(idx)]["etag_sha256"])
                 for idx in range(1, total_parts + 1)
@@ -224,12 +231,15 @@ class S3MultipartService:
             "object_key": str(row["object_key"]),
             "chunk_size_bytes": int(row["chunk_size_bytes"]),
             "total_parts": total_parts,
+            "total_bytes": int(exact_size["total_bytes"]) if exact_size else None,
             "completed_parts": completed_parts,
             "completed_parts_count": len(completed_parts),
             "remaining_parts": max(0, total_parts - len(completed_parts)),
             "composite_sha256": composite_sha256,
             "status": str(row["status"]),
             "ingress_gbps": float(row["ingress_gbps"]),
+            "ingress_is_estimate": True,
+            "provider_verified": False,
             "version": int(row["version"]),
             "deleted": bool(row["deleted"]),
             "created_at": str(row["created_at"]),
@@ -249,127 +259,137 @@ class S3MultipartService:
         target_gbps: float = 10.0,
         idempotency_key: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        tenant = _validate_non_empty(tenant_id, "tenant_id")
-        actor = _validate_non_empty(actor_id, "actor_id")
-        self._limiter.consume(tenant)
-        self._ensure_not_degraded(tenant)
+        with self._db.transaction():
+            tenant = _validate_non_empty(tenant_id, "tenant_id")
+            actor = _validate_non_empty(actor_id, "actor_id")
+            self._limiter.consume(tenant)
+            self._ensure_not_degraded(tenant)
 
-        request_payload = {
-            "actor_id": actor,
-            "provider": provider.strip().lower()
-            if isinstance(provider, str)
-            else provider,
-            "bucket": bucket.strip() if isinstance(bucket, str) else bucket,
-            "object_key": object_key.strip()
-            if isinstance(object_key, str)
-            else object_key,
-            "total_bytes": total_bytes,
-            "chunk_size_bytes": chunk_size_bytes,
-            "target_gbps": target_gbps,
-        }
-        hit = self._db.check_idempotency(
-            tenant_id=tenant,
-            feature_id=FEATURE_ID,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-        )
-        if hit is not None:
-            return hit.status, hit.body
-
-        norm_provider = _validate_provider(provider)
-        norm_bucket = _validate_bucket(bucket)
-        norm_key = _validate_object_key(object_key)
-        valid_total_bytes = _validate_positive_int(total_bytes, "total_bytes")
-
-        if chunk_size_bytes is None:
-            resolved_chunk_size = recommend_chunk_size_bytes(
-                valid_total_bytes, target_gbps
+            request_payload = {
+                "actor_id": actor,
+                "provider": provider.strip().lower()
+                if isinstance(provider, str)
+                else provider,
+                "bucket": bucket.strip() if isinstance(bucket, str) else bucket,
+                "object_key": object_key.strip()
+                if isinstance(object_key, str)
+                else object_key,
+                "total_bytes": total_bytes,
+                "chunk_size_bytes": chunk_size_bytes,
+                "target_gbps": target_gbps,
+            }
+            hit = self._db.check_idempotency(
+                tenant_id=tenant,
+                feature_id=FEATURE_ID,
+                idempotency_key=idempotency_key,
+                request_payload=request_payload,
             )
-        else:
-            resolved_chunk_size = _validate_positive_int(
-                chunk_size_bytes, "chunk_size_bytes"
-            )
-            if not (
-                MIN_CHUNK_SIZE_BYTES <= resolved_chunk_size <= MAX_CHUNK_SIZE_BYTES
-            ):
+            if hit is not None:
+                return hit.status, hit.body
+
+            norm_provider = _validate_provider(provider)
+            norm_bucket = _validate_bucket(bucket)
+            norm_key = _validate_object_key(object_key)
+            valid_total_bytes = _validate_positive_int(total_bytes, "total_bytes")
+            if valid_total_bytes > MAX_OBJECT_BYTES:
                 raise DomainValidationError(
-                    f"chunk_size_bytes must be between {MIN_CHUNK_SIZE_BYTES} and {MAX_CHUNK_SIZE_BYTES}.",
-                    code="INVALID_CHUNK_SIZE",
+                    "Object exceeds maximum multipart size.", code="OBJECT_TOO_LARGE"
                 )
 
-        total_parts = math.ceil(valid_total_bytes / resolved_chunk_size)
-        if total_parts > MAX_PARTS:
-            raise DomainValidationError(
-                f"Computed total_parts ({total_parts}) exceeds S3/R2/GCS limit of {MAX_PARTS}.",
-                code="TOO_MANY_PARTS",
+            if chunk_size_bytes is None:
+                resolved_chunk_size = recommend_chunk_size_bytes(
+                    valid_total_bytes, target_gbps
+                )
+            else:
+                resolved_chunk_size = _validate_positive_int(
+                    chunk_size_bytes, "chunk_size_bytes"
+                )
+                if not (
+                    MIN_CHUNK_SIZE_BYTES <= resolved_chunk_size <= MAX_CHUNK_SIZE_BYTES
+                ):
+                    raise DomainValidationError(
+                        f"chunk_size_bytes must be between {MIN_CHUNK_SIZE_BYTES} and {MAX_CHUNK_SIZE_BYTES}.",
+                        code="INVALID_CHUNK_SIZE",
+                    )
+
+            total_parts = (
+                valid_total_bytes + resolved_chunk_size - 1
+            ) // resolved_chunk_size
+            if total_parts > MAX_PARTS:
+                raise DomainValidationError(
+                    f"Computed total_parts ({total_parts}) exceeds S3/R2/GCS limit of {MAX_PARTS}.",
+                    code="TOO_MANY_PARTS",
+                )
+
+            upload_id = f"mpu_{secrets.token_hex(12)}"
+            now = utc_now_iso()
+            self._db.conn.execute(
+                """
+                INSERT INTO svd_b1_s3_multiparts (
+                    upload_id, tenant_id, provider, bucket, object_key,
+                    chunk_size_bytes, total_parts, completed_parts_json,
+                    status, ingress_gbps, version, deleted, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    upload_id,
+                    tenant,
+                    norm_provider,
+                    norm_bucket,
+                    norm_key,
+                    resolved_chunk_size,
+                    total_parts,
+                    "{}",
+                    "in_progress",
+                    0.0,
+                    1,
+                    0,
+                    now,
+                    now,
+                ),
+            )
+            self._db.conn.execute(
+                "INSERT INTO svd_b1_multipart_sizes(tenant_id, upload_id, total_bytes) VALUES (?, ?, ?)",
+                (tenant, upload_id, valid_total_bytes),
             )
 
-        upload_id = f"mpu_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        self._db.conn.execute(
-            """
-            INSERT INTO svd_b1_s3_multiparts (
-                upload_id, tenant_id, provider, bucket, object_key,
-                chunk_size_bytes, total_parts, completed_parts_json,
-                status, ingress_gbps, version, deleted, created_at, updated_at
+            self._db.append_usage_ledger(
+                tenant_id=tenant,
+                feature_id=FEATURE_ID,
+                resource_id=upload_id,
+                actor_id=actor,
+                bytes_transferred=0,
+                bytes_saved=0,
+                units_consumed=1,
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                upload_id,
-                tenant,
-                norm_provider,
-                norm_bucket,
-                norm_key,
-                resolved_chunk_size,
-                total_parts,
-                "{}",
-                "in_progress",
-                0.0,
-                1,
-                0,
-                now,
-                now,
-            ),
-        )
-        self._db.conn.commit()
+
+            record = self.get_upload(tenant, upload_id)
+            self._db.emit_cloudevent(
+                tenant_id=tenant,
+                event_type=CLOUDEVENT_TYPE,
+                subject=f"uploads/{upload_id}",
+                data={
+                    "action": "upload.created",
+                    "upload_id": upload_id,
+                    "provider": norm_provider,
+                    "bucket": norm_bucket,
+                    "object_key": norm_key,
+                    "chunk_size_bytes": resolved_chunk_size,
+                    "total_parts": total_parts,
+                    "actor_id": actor,
+                    "version": 1,
+                },
+            )
+            self._db.save_idempotency(
+                tenant_id=tenant,
+                feature_id=FEATURE_ID,
+                idempotency_key=idempotency_key,
+                request_payload=request_payload,
+                response_status=201,
+                response_body=record,
+            )
         self._upload_started_mono[(tenant, upload_id)] = self._clock()
-
-        self._db.append_usage_ledger(
-            tenant_id=tenant,
-            feature_id=FEATURE_ID,
-            resource_id=upload_id,
-            actor_id=actor,
-            bytes_transferred=0,
-            bytes_saved=0,
-            units_consumed=1,
-        )
-
-        record = self.get_upload(tenant, upload_id)
-        self._db.emit_cloudevent(
-            tenant_id=tenant,
-            event_type=CLOUDEVENT_TYPE,
-            subject=f"uploads/{upload_id}",
-            data={
-                "action": "upload.created",
-                "upload_id": upload_id,
-                "provider": norm_provider,
-                "bucket": norm_bucket,
-                "object_key": norm_key,
-                "chunk_size_bytes": resolved_chunk_size,
-                "total_parts": total_parts,
-                "actor_id": actor,
-                "version": 1,
-            },
-        )
-        self._db.save_idempotency(
-            tenant_id=tenant,
-            feature_id=FEATURE_ID,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-            response_status=201,
-            response_body=record,
-        )
         self._breaker.record_success(tenant)
         return 201, record
 
@@ -418,151 +438,186 @@ class S3MultipartService:
         part_bytes: int,
         expected_version: int,
     ) -> dict[str, Any]:
-        tenant = _validate_non_empty(tenant_id, "tenant_id")
-        actor = _validate_non_empty(actor_id, "actor_id")
-        uid = _validate_non_empty(upload_id, "upload_id")
-        self._limiter.consume(tenant)
-        self._ensure_not_degraded(tenant)
+        with self._db.transaction():
+            tenant = _validate_non_empty(tenant_id, "tenant_id")
+            actor = _validate_non_empty(actor_id, "actor_id")
+            uid = _validate_non_empty(upload_id, "upload_id")
+            self._limiter.consume(tenant)
+            self._ensure_not_degraded(tenant)
 
-        valid_expected = _validate_positive_int(expected_version, "expected_version")
-        valid_part_num = _validate_positive_int(part_number, "part_number")
-        norm_etag = _validate_etag_sha256(etag_sha256)
-        valid_part_bytes = _validate_positive_int(part_bytes, "part_bytes")
-
-        row = self._db.conn.execute(
-            """
-            SELECT upload_id, tenant_id, provider, bucket, object_key,
-                   chunk_size_bytes, total_parts, completed_parts_json,
-                   status, ingress_gbps, version, deleted, created_at, updated_at
-            FROM svd_b1_s3_multiparts
-            WHERE tenant_id = ? AND upload_id = ? AND deleted = 0
-            """,
-            (tenant, uid),
-        ).fetchone()
-        if row is None:
-            raise ResourceNotFoundError(
-                f"Multipart upload '{uid}' not found for tenant '{tenant}'."
+            valid_expected = _validate_positive_int(
+                expected_version, "expected_version"
             )
+            valid_part_num = _validate_positive_int(part_number, "part_number")
+            norm_etag = _validate_etag_sha256(etag_sha256)
+            valid_part_bytes = _validate_positive_int(part_bytes, "part_bytes")
 
-        current_version = int(row["version"])
-        if current_version != valid_expected:
-            raise OptimisticLockError(
-                f"Version mismatch for upload '{uid}': expected {valid_expected}, current {current_version}.",
-                current_version=current_version,
-            )
-
-        if str(row["status"]) == "completed":
-            raise DomainValidationError(
-                f"Multipart upload '{uid}' is already completed.",
-                code="UPLOAD_ALREADY_COMPLETED",
-            )
-
-        total_parts = int(row["total_parts"])
-        if valid_part_num > total_parts:
-            raise DomainValidationError(
-                f"part_number ({valid_part_num}) must be between 1 and {total_parts}.",
-                code="INVALID_PART_NUMBER",
-            )
-
-        chunk_size_bytes = int(row["chunk_size_bytes"])
-        if valid_part_bytes > chunk_size_bytes:
-            raise DomainValidationError(
-                f"part_bytes ({valid_part_bytes}) exceeds chunk_size_bytes ({chunk_size_bytes}).",
-                code="PART_TOO_LARGE",
-            )
-
-        now = utc_now_iso()
-        completed_parts: dict[str, dict[str, Any]] = json.loads(
-            row["completed_parts_json"]
-        )
-        completed_parts[str(valid_part_num)] = {
-            "etag_sha256": norm_etag,
-            "part_bytes": valid_part_bytes,
-            "completed_at": now,
-        }
-
-        total_completed_bytes = sum(
-            int(item["part_bytes"]) for item in completed_parts.values()
-        )
-        ingress_gbps = self._measure_ingress_gbps(
-            tenant_id=tenant,
-            upload_id=uid,
-            created_at_iso=str(row["created_at"]),
-            total_completed_bytes=total_completed_bytes,
-        )
-        new_status = (
-            "completed" if len(completed_parts) == total_parts else "in_progress"
-        )
-        new_version = valid_expected + 1
-
-        cursor = self._db.conn.execute(
-            """
-            UPDATE svd_b1_s3_multiparts
-            SET completed_parts_json = ?, status = ?, ingress_gbps = ?, version = ?, updated_at = ?
-            WHERE tenant_id = ? AND upload_id = ? AND deleted = 0 AND version = ?
-            """,
-            (
-                json.dumps(completed_parts, sort_keys=True),
-                new_status,
-                ingress_gbps,
-                new_version,
-                now,
-                tenant,
-                uid,
-                valid_expected,
-            ),
-        )
-        if cursor.rowcount != 1:
-            latest = self._db.conn.execute(
-                "SELECT version FROM svd_b1_s3_multiparts WHERE tenant_id = ? AND upload_id = ?",
+            row = self._db.conn.execute(
+                """
+                SELECT upload_id, tenant_id, provider, bucket, object_key,
+                       chunk_size_bytes, total_parts, completed_parts_json,
+                       status, ingress_gbps, version, deleted, created_at, updated_at
+                FROM svd_b1_s3_multiparts
+                WHERE tenant_id = ? AND upload_id = ? AND deleted = 0
+                """,
                 (tenant, uid),
             ).fetchone()
-            latest_ver = (
-                int(latest["version"]) if latest is not None else current_version
+            if row is None:
+                raise ResourceNotFoundError(
+                    f"Multipart upload '{uid}' not found for tenant '{tenant}'."
+                )
+
+            current_version = int(row["version"])
+            if valid_expected > current_version:
+                raise OptimisticLockError(
+                    "Expected version is newer than the current upload.",
+                    current_version=current_version,
+                )
+            exact_size = self._db.conn.execute(
+                "SELECT total_bytes FROM svd_b1_multipart_sizes WHERE tenant_id=? AND upload_id=?",
+                (tenant, uid),
+            ).fetchone()
+            if exact_size is None:
+                raise DomainValidationError(
+                    "Legacy session has no verified declared size; start a new upload.",
+                    code="UPLOAD_SIZE_UNKNOWN",
+                )
+            completed_parts: dict[str, dict[str, Any]] = json.loads(
+                row["completed_parts_json"]
             )
-            raise OptimisticLockError(
-                f"Concurrent update conflict on upload '{uid}'.",
-                current_version=latest_ver,
+            previous = completed_parts.get(str(valid_part_num))
+            if previous is not None:
+                if (
+                    previous["etag_sha256"] != norm_etag
+                    or previous["part_bytes"] != valid_part_bytes
+                ):
+                    raise DomainValidationError(
+                        "Completed part cannot be replaced with a different receipt.",
+                        code="PART_RECEIPT_CONFLICT",
+                    )
+                return self._row_to_dict(row)
+            if current_version != valid_expected:
+                raise OptimisticLockError(
+                    f"Version mismatch for upload '{uid}': expected {valid_expected}, current {current_version}.",
+                    current_version=current_version,
+                )
+            if str(row["status"]) != "in_progress":
+                raise DomainValidationError(
+                    "Upload is not in progress.", code="UPLOAD_ALREADY_COMPLETED"
+                )
+
+            total_parts = int(row["total_parts"])
+            if valid_part_num > total_parts:
+                raise DomainValidationError(
+                    f"part_number ({valid_part_num}) must be between 1 and {total_parts}.",
+                    code="INVALID_PART_NUMBER",
+                )
+
+            chunk_size_bytes = int(row["chunk_size_bytes"])
+            if valid_part_bytes > chunk_size_bytes:
+                raise DomainValidationError(
+                    f"part_bytes ({valid_part_bytes}) exceeds chunk_size_bytes ({chunk_size_bytes}).",
+                    code="PART_TOO_LARGE",
+                )
+
+            declared_size = int(exact_size["total_bytes"])
+            expected_part_size = min(
+                chunk_size_bytes,
+                declared_size - (valid_part_num - 1) * chunk_size_bytes,
             )
-        self._db.conn.commit()
+            if valid_part_bytes != expected_part_size:
+                raise DomainValidationError(
+                    "Part size must match the declared byte range.",
+                    code="PART_SIZE_MISMATCH",
+                )
+            now = utc_now_iso()
+            completed_parts[str(valid_part_num)] = {
+                "etag_sha256": norm_etag,
+                "part_bytes": valid_part_bytes,
+                "completed_at": now,
+            }
 
-        self._db.append_usage_ledger(
-            tenant_id=tenant,
-            feature_id=FEATURE_ID,
-            resource_id=uid,
-            actor_id=actor,
-            bytes_transferred=valid_part_bytes,
-            bytes_saved=0,
-            units_consumed=1,
-        )
+            total_completed_bytes = sum(
+                int(item["part_bytes"]) for item in completed_parts.values()
+            )
+            ingress_gbps = self._measure_ingress_gbps(
+                tenant_id=tenant,
+                upload_id=uid,
+                created_at_iso=str(row["created_at"]),
+                total_completed_bytes=total_completed_bytes,
+            )
+            new_status = (
+                "completed" if len(completed_parts) == total_parts else "in_progress"
+            )
+            new_version = valid_expected + 1
 
-        record = self.get_upload(tenant, uid)
-        event_data: dict[str, Any] = {
-            "action": "upload.completed"
-            if new_status == "completed"
-            else "part.completed",
-            "upload_id": uid,
-            "part_number": valid_part_num,
-            "etag_sha256": norm_etag,
-            "part_bytes": valid_part_bytes,
-            "status": new_status,
-            "ingress_gbps": ingress_gbps,
-            "completed_parts_count": record["completed_parts_count"],
-            "total_parts": total_parts,
-            "actor_id": actor,
-            "version": new_version,
-        }
-        if record["composite_sha256"] is not None:
-            event_data["composite_sha256"] = record["composite_sha256"]
+            cursor = self._db.conn.execute(
+                """
+                UPDATE svd_b1_s3_multiparts
+                SET completed_parts_json = ?, status = ?, ingress_gbps = ?, version = ?, updated_at = ?
+                WHERE tenant_id = ? AND upload_id = ? AND deleted = 0 AND version = ?
+                """,
+                (
+                    json.dumps(completed_parts, sort_keys=True),
+                    new_status,
+                    ingress_gbps,
+                    new_version,
+                    now,
+                    tenant,
+                    uid,
+                    valid_expected,
+                ),
+            )
+            if cursor.rowcount != 1:
+                latest = self._db.conn.execute(
+                    "SELECT version FROM svd_b1_s3_multiparts WHERE tenant_id = ? AND upload_id = ?",
+                    (tenant, uid),
+                ).fetchone()
+                latest_ver = (
+                    int(latest["version"]) if latest is not None else current_version
+                )
+                raise OptimisticLockError(
+                    f"Concurrent update conflict on upload '{uid}'.",
+                    current_version=latest_ver,
+                )
 
-        self._db.emit_cloudevent(
-            tenant_id=tenant,
-            event_type=CLOUDEVENT_TYPE,
-            subject=f"uploads/{uid}",
-            data=event_data,
-        )
-        self._breaker.record_success(tenant)
-        return record
+            self._db.append_usage_ledger(
+                tenant_id=tenant,
+                feature_id=FEATURE_ID,
+                resource_id=uid,
+                actor_id=actor,
+                bytes_transferred=valid_part_bytes,
+                bytes_saved=0,
+                units_consumed=1,
+            )
+
+            record = self.get_upload(tenant, uid)
+            event_data: dict[str, Any] = {
+                "action": "upload.completed"
+                if new_status == "completed"
+                else "part.completed",
+                "upload_id": uid,
+                "part_number": valid_part_num,
+                "etag_sha256": norm_etag,
+                "part_bytes": valid_part_bytes,
+                "status": new_status,
+                "ingress_gbps": ingress_gbps,
+                "completed_parts_count": record["completed_parts_count"],
+                "total_parts": total_parts,
+                "actor_id": actor,
+                "version": new_version,
+            }
+            if record["composite_sha256"] is not None:
+                event_data["composite_sha256"] = record["composite_sha256"]
+
+            self._db.emit_cloudevent(
+                tenant_id=tenant,
+                event_type=CLOUDEVENT_TYPE,
+                subject=f"uploads/{uid}",
+                data=event_data,
+            )
+            self._breaker.record_success(tenant)
+            return record
 
     def delete_upload(
         self,
@@ -572,83 +627,85 @@ class S3MultipartService:
         *,
         expected_version: int,
     ) -> dict[str, Any]:
-        tenant = _validate_non_empty(tenant_id, "tenant_id")
-        actor = _validate_non_empty(actor_id, "actor_id")
-        uid = _validate_non_empty(upload_id, "upload_id")
-        self._limiter.consume(tenant)
-        valid_expected = _validate_positive_int(expected_version, "expected_version")
-
-        row = self._db.conn.execute(
-            """
-            SELECT upload_id, tenant_id, provider, bucket, object_key,
-                   chunk_size_bytes, total_parts, completed_parts_json,
-                   status, ingress_gbps, version, deleted, created_at, updated_at
-            FROM svd_b1_s3_multiparts
-            WHERE tenant_id = ? AND upload_id = ? AND deleted = 0
-            """,
-            (tenant, uid),
-        ).fetchone()
-        if row is None:
-            raise ResourceNotFoundError(
-                f"Multipart upload '{uid}' not found for tenant '{tenant}'."
+        with self._db.transaction():
+            tenant = _validate_non_empty(tenant_id, "tenant_id")
+            actor = _validate_non_empty(actor_id, "actor_id")
+            uid = _validate_non_empty(upload_id, "upload_id")
+            self._limiter.consume(tenant)
+            valid_expected = _validate_positive_int(
+                expected_version, "expected_version"
             )
 
-        current_version = int(row["version"])
-        if current_version != valid_expected:
-            raise OptimisticLockError(
-                f"Version mismatch for upload '{uid}': expected {valid_expected}, current {current_version}.",
-                current_version=current_version,
-            )
-
-        now = utc_now_iso()
-        new_version = valid_expected + 1
-        cursor = self._db.conn.execute(
-            """
-            UPDATE svd_b1_s3_multiparts
-            SET deleted = 1, status = 'deleted', version = ?, updated_at = ?
-            WHERE tenant_id = ? AND upload_id = ? AND deleted = 0 AND version = ?
-            """,
-            (new_version, now, tenant, uid, valid_expected),
-        )
-        if cursor.rowcount != 1:
-            latest = self._db.conn.execute(
-                "SELECT version FROM svd_b1_s3_multiparts WHERE tenant_id = ? AND upload_id = ?",
+            row = self._db.conn.execute(
+                """
+                SELECT upload_id, tenant_id, provider, bucket, object_key,
+                       chunk_size_bytes, total_parts, completed_parts_json,
+                       status, ingress_gbps, version, deleted, created_at, updated_at
+                FROM svd_b1_s3_multiparts
+                WHERE tenant_id = ? AND upload_id = ? AND deleted = 0
+                """,
                 (tenant, uid),
             ).fetchone()
-            latest_ver = (
-                int(latest["version"]) if latest is not None else current_version
-            )
-            raise OptimisticLockError(
-                f"Concurrent delete conflict on upload '{uid}'.",
-                current_version=latest_ver,
-            )
-        self._db.conn.commit()
-        self._upload_started_mono.pop((tenant, uid), None)
+            if row is None:
+                raise ResourceNotFoundError(
+                    f"Multipart upload '{uid}' not found for tenant '{tenant}'."
+                )
 
-        deleted_row = self._db.conn.execute(
-            """
-            SELECT upload_id, tenant_id, provider, bucket, object_key,
-                   chunk_size_bytes, total_parts, completed_parts_json,
-                   status, ingress_gbps, version, deleted, created_at, updated_at
-            FROM svd_b1_s3_multiparts
-            WHERE tenant_id = ? AND upload_id = ?
-            """,
-            (tenant, uid),
-        ).fetchone()
-        record = self._row_to_dict(deleted_row)
+            current_version = int(row["version"])
+            if current_version != valid_expected:
+                raise OptimisticLockError(
+                    f"Version mismatch for upload '{uid}': expected {valid_expected}, current {current_version}.",
+                    current_version=current_version,
+                )
 
-        self._db.emit_cloudevent(
-            tenant_id=tenant,
-            event_type=CLOUDEVENT_TYPE,
-            subject=f"uploads/{uid}",
-            data={
-                "action": "upload.deleted",
-                "upload_id": uid,
-                "provider": record["provider"],
-                "bucket": record["bucket"],
-                "object_key": record["object_key"],
-                "actor_id": actor,
-                "version": new_version,
-            },
-        )
-        return record
+            now = utc_now_iso()
+            new_version = valid_expected + 1
+            cursor = self._db.conn.execute(
+                """
+                UPDATE svd_b1_s3_multiparts
+                SET deleted = 1, status = 'deleted', version = ?, updated_at = ?
+                WHERE tenant_id = ? AND upload_id = ? AND deleted = 0 AND version = ?
+                """,
+                (new_version, now, tenant, uid, valid_expected),
+            )
+            if cursor.rowcount != 1:
+                latest = self._db.conn.execute(
+                    "SELECT version FROM svd_b1_s3_multiparts WHERE tenant_id = ? AND upload_id = ?",
+                    (tenant, uid),
+                ).fetchone()
+                latest_ver = (
+                    int(latest["version"]) if latest is not None else current_version
+                )
+                raise OptimisticLockError(
+                    f"Concurrent delete conflict on upload '{uid}'.",
+                    current_version=latest_ver,
+                )
+            self._upload_started_mono.pop((tenant, uid), None)
+
+            deleted_row = self._db.conn.execute(
+                """
+                SELECT upload_id, tenant_id, provider, bucket, object_key,
+                       chunk_size_bytes, total_parts, completed_parts_json,
+                       status, ingress_gbps, version, deleted, created_at, updated_at
+                FROM svd_b1_s3_multiparts
+                WHERE tenant_id = ? AND upload_id = ?
+                """,
+                (tenant, uid),
+            ).fetchone()
+            record = self._row_to_dict(deleted_row)
+
+            self._db.emit_cloudevent(
+                tenant_id=tenant,
+                event_type=CLOUDEVENT_TYPE,
+                subject=f"uploads/{uid}",
+                data={
+                    "action": "upload.deleted",
+                    "upload_id": uid,
+                    "provider": record["provider"],
+                    "bucket": record["bucket"],
+                    "object_key": record["object_key"],
+                    "actor_id": actor,
+                    "version": new_version,
+                },
+            )
+            return record

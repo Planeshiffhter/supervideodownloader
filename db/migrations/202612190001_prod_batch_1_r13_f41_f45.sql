@@ -150,3 +150,13 @@ CREATE TABLE IF NOT EXISTS svd_b1_blake3_chunks (
 
 CREATE INDEX IF NOT EXISTS idx_svd_b1_blake3_chunks_sha256
     ON svd_b1_blake3_chunks (tenant_id, sha256_hex, deleted);
+
+
+-- Immutable declared multipart byte sizes; legacy sessions intentionally remain unknown.
+CREATE TABLE IF NOT EXISTS svd_b1_multipart_sizes (
+    tenant_id TEXT NOT NULL,
+    upload_id TEXT NOT NULL,
+    total_bytes INTEGER NOT NULL CHECK(total_bytes > 0),
+    PRIMARY KEY (tenant_id, upload_id),
+    FOREIGN KEY (tenant_id, upload_id) REFERENCES svd_b1_s3_multiparts(tenant_id, upload_id)
+);

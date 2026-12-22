@@ -152,7 +152,7 @@ def test_create_complete_lifecycle_and_cloudevent_signatures(
     assert after_p2["composite_sha256"] == sha256_hex(etag_1 + etag_2)
     assert after_p2["ingress_gbps"] > 0.0
 
-    with pytest.raises(DomainValidationError) as exc_done:
+    assert (
         svc.complete_part(
             "tenant-alpha",
             "actor-1",
@@ -160,9 +160,10 @@ def test_create_complete_lifecycle_and_cloudevent_signatures(
             part_number=1,
             etag_sha256=etag_1,
             part_bytes=8 * MIB,
-            expected_version=3,
+            expected_version=1,
         )
-    assert exc_done.value.code == "UPLOAD_ALREADY_COMPLETED"
+        == after_p2
+    )
 
     events = db.list_cloudevents(tenant_id="tenant-alpha", event_type=CLOUDEVENT_TYPE)
     assert len(events) == 3
@@ -498,3 +499,197 @@ def test_validation_rejects_invalid_provider_bucket_key_and_sha256(
             expected_version=1,
         )
     assert exc_pb.value.code == "PART_TOO_LARGE"
+
+
+def test_part_receipts_match_exact_length_and_cannot_recharge(db):
+    svc = S3MultipartService(db)
+    _, upload = svc.create_upload(
+        "tenant",
+        "actor",
+        provider="s3",
+        bucket="fixture-bucket",
+        object_key="fixture.bin",
+        total_bytes=6 * MIB,
+        chunk_size_bytes=5 * MIB,
+    )
+    uid = upload["upload_id"]
+    assert upload.get("total_bytes") == 6 * MIB
+    with pytest.raises(DomainValidationError, match="declared byte range"):
+        svc.complete_part(
+            "tenant",
+            "actor",
+            uid,
+            part_number=1,
+            part_bytes=1,
+            etag_sha256=sha256_hex(b"first"),
+            expected_version=1,
+        )
+    first = svc.complete_part(
+        "tenant",
+        "actor",
+        uid,
+        part_number=1,
+        part_bytes=5 * MIB,
+        etag_sha256=sha256_hex(b"first"),
+        expected_version=1,
+    )
+    assert (
+        svc.complete_part(
+            "tenant",
+            "actor",
+            uid,
+            part_number=1,
+            part_bytes=5 * MIB,
+            etag_sha256=sha256_hex(b"first"),
+            expected_version=1,
+        )
+        == first
+    )
+    with pytest.raises(DomainValidationError, match="different receipt"):
+        svc.complete_part(
+            "tenant",
+            "actor",
+            uid,
+            part_number=1,
+            part_bytes=5 * MIB,
+            etag_sha256=sha256_hex(b"changed"),
+            expected_version=2,
+        )
+    with pytest.raises(DomainValidationError, match="declared byte range"):
+        svc.complete_part(
+            "tenant",
+            "actor",
+            uid,
+            part_number=2,
+            part_bytes=2 * MIB,
+            etag_sha256=sha256_hex(b"last"),
+            expected_version=2,
+        )
+    done = svc.complete_part(
+        "tenant",
+        "actor",
+        uid,
+        part_number=2,
+        part_bytes=MIB,
+        etag_sha256=sha256_hex(b"last"),
+        expected_version=2,
+    )
+    assert done["status"] == "completed"
+    assert done["provider_verified"] is False
+    assert done["ingress_is_estimate"] is True
+    assert (
+        svc.complete_part(
+            "tenant",
+            "actor",
+            uid,
+            part_number=2,
+            part_bytes=MIB,
+            etag_sha256=sha256_hex(b"last"),
+            expected_version=2,
+        )
+        == done
+    )
+    assert db.sum_usage_ledger(tenant_id="tenant")["bytes_transferred"] == 6 * MIB
+    assert len(db.list_cloudevents(tenant_id="tenant")) == 3
+
+
+def test_multipart_outbox_failure_rolls_back_and_retry_is_atomic(db):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+
+    svc = S3MultipartService(db)
+
+    def create():
+        return svc.create_upload(
+            "tenant",
+            "actor",
+            provider="s3",
+            bucket="fixture-bucket",
+            object_key="fixture.bin",
+            total_bytes=6 * MIB,
+            chunk_size_bytes=5 * MIB,
+            idempotency_key="once",
+        )
+
+    db.conn.execute(
+        "CREATE TRIGGER stop_event BEFORE INSERT ON svd_b1_cloudevents_outbox BEGIN SELECT RAISE(ABORT, 'forced outbox failure'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        create()
+    assert svc.list_uploads("tenant") == []
+    assert db.sum_usage_ledger(tenant_id="tenant")["entries"] == 0
+    db.conn.execute("DROP TRIGGER stop_event")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: create(), range(2)))
+    assert results[0] == results[1]
+    uid = results[0][1]["upload_id"]
+
+    def complete():
+        return svc.complete_part(
+            "tenant",
+            "actor",
+            uid,
+            part_number=1,
+            part_bytes=5 * MIB,
+            etag_sha256=sha256_hex(b"part"),
+            expected_version=1,
+        )
+
+    db.conn.execute(
+        "CREATE TRIGGER stop_event BEFORE INSERT ON svd_b1_cloudevents_outbox BEGIN SELECT RAISE(ABORT, 'forced outbox failure'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        complete()
+    assert svc.get_upload("tenant", uid)["version"] == 1
+    assert db.sum_usage_ledger(tenant_id="tenant")["entries"] == 1
+    db.conn.execute("DROP TRIGGER stop_event")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: complete(), range(2)))
+    assert results[0] == results[1]
+    assert db.sum_usage_ledger(tenant_id="tenant")["entries"] == 2
+    assert db.sum_usage_ledger(tenant_id="tenant")["bytes_transferred"] == 5 * MIB
+    assert len(db.list_cloudevents(tenant_id="tenant")) == 2
+
+
+def test_legacy_unknown_length_cannot_be_completed_after_restart(tmp_path):
+    path = tmp_path / "legacy.db"
+    db = Batch1SqliteDatabase(path, signing_secret=SIGNING_SECRET)
+    try:
+        svc = S3MultipartService(db)
+        _, job = svc.create_upload(
+            "tenant",
+            "actor",
+            provider="s3",
+            bucket="fixture-bucket",
+            object_key="fixture.bin",
+            total_bytes=6 * MIB,
+            chunk_size_bytes=5 * MIB,
+        )
+        uid = job["upload_id"]
+        # Emulate the row shape of a pre-upgrade session.
+        db.conn.execute(
+            "DELETE FROM svd_b1_multipart_sizes WHERE tenant_id=? AND upload_id=?",
+            ("tenant", uid),
+        )
+        db.conn.commit()
+    finally:
+        db.close()
+    db = Batch1SqliteDatabase(path, signing_secret=SIGNING_SECRET)
+    try:
+        svc = S3MultipartService(db)
+        assert svc.get_upload("tenant", uid)["total_bytes"] is None
+        with pytest.raises(DomainValidationError) as error:
+            svc.complete_part(
+                "tenant",
+                "actor",
+                uid,
+                part_number=1,
+                part_bytes=5 * MIB,
+                etag_sha256=sha256_hex(b"part"),
+                expected_version=1,
+            )
+        assert error.value.code == "UPLOAD_SIZE_UNKNOWN"
+        assert svc.get_upload("tenant", uid)["version"] == 1
+        assert db.sum_usage_ledger(tenant_id="tenant")["entries"] == 1
+    finally:
+        db.close()
