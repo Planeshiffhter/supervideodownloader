@@ -17,6 +17,7 @@ import re
 import secrets
 import sqlite3
 from collections import Counter
+from contextlib import closing
 from typing import Any
 
 from core.prod_batch11.repositories import (
@@ -81,6 +82,52 @@ def _validate_embedding(
             )
         validated.append(fval)
     return validated
+
+
+_PRIVATE_FETCH_ID = re.compile(r"f02_[0-9a-f]{24}(?:\.part)?", re.IGNORECASE)
+_ARTIFACT_KEYS = frozenset(
+    {
+        "artifact_id",
+        "artifact_name",
+        "artifact_sha256",
+        "fetch_id",
+        "transfer_id",
+        "private_artifact",
+        "release_status",
+        "quarantined",
+    }
+)
+
+
+def _held_artifact(
+    conn: sqlite3.Connection, tenant: str, external_id: str, metadata: dict[str, Any]
+) -> bool:
+    """Fail closed for known or explicitly declared transfer-origin documents.
+
+    No release authority exists yet. Workspace documents are a separate input
+    class; callers must not disguise private transfer content as workspace text.
+    """
+    if (
+        _PRIVATE_FETCH_ID.fullmatch(external_id)
+        or _ARTIFACT_KEYS.intersection(metadata)
+        or metadata.get("source_kind", "workspace") != "workspace"
+        or metadata.get("source_feature") in ("R13-F01", "R13-F02", "R13-F08")
+    ):
+        return True
+    # Standalone feature builds lack the scanner catalog. In a composed build
+    # even a generic ID equal to a known scanned artifact name/hash is held.
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='svd_b10_f08_quarantine_records'"
+    ).fetchone():
+        return (
+            conn.execute(
+                """SELECT 1 FROM svd_b10_f08_quarantine_records
+               WHERE tenant_id=? AND (artifact_name=? OR artifact_sha256=?) LIMIT 1""",
+                (tenant, external_id, external_id),
+            ).fetchone()
+            is not None
+        )
+    return False
 
 
 def _tokenize(text: str) -> list[str]:
@@ -624,6 +671,8 @@ class HybridSearchAdapterService:
         clean_ext_id = _require_non_empty_str(external_doc_id, "external_doc_id")
         clean_title = _require_non_empty_str(title, "title")
         clean_body = _require_non_empty_str(body_text, "body_text")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise DomainValidationError("metadata must be an object")
         meta = dict(metadata) if metadata is not None else {}
 
         req_payload = {
@@ -634,17 +683,13 @@ class HybridSearchAdapterService:
             "embedding": embedding,
             "metadata": meta,
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=clean_tenant,
-            scope="f14.index_document",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            self._circuit_breaker.record_success(clean_tenant)
-            return hit.response
-
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if _held_artifact(conn, clean_tenant, clean_ext_id, meta):
+                raise DomainValidationError(
+                    "Transfer-origin artifacts require release authorization.",
+                    code="ARTIFACT_HELD",
+                )
             chk_row = conn.execute(
                 """
                 SELECT *
@@ -657,6 +702,18 @@ class HybridSearchAdapterService:
                 raise ResourceNotFoundError(
                     f"Search checkpoint '{clean_chk_id}' not found for tenant '{clean_tenant}'"
                 )
+
+            if chk_row["status"] != "active":
+                raise DomainValidationError("Search checkpoint is not active.")
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=clean_tenant,
+                scope="f14.index_document",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                return hit.response
 
             vector_dims = int(chk_row["vector_dims"])
             valid_embedding = _validate_embedding(
@@ -735,53 +792,54 @@ class HybridSearchAdapterService:
                     clean_tenant,
                 ),
             )
-            conn.commit()
-
-        result = {
-            "id": doc_id,
-            "checkpoint_id": clean_chk_id,
-            "tenant_id": clean_tenant,
-            "external_doc_id": clean_ext_id,
-            "title": clean_title,
-            "content_hash": content_hash,
-            "created_at": now,
-        }
-
-        self._shared.save_idempotency(
-            tenant_id=clean_tenant,
-            scope="f14.index_document",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
-        )
-        self._shared.record_usage(
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            feature_code=F14_FEATURE_CODE,
-            operation="index_document",
-            units=1.0,
-            cost_micro_usd=25,
-            metadata={
+            result = {
+                "id": doc_id,
                 "checkpoint_id": clean_chk_id,
-                "document_id": doc_id,
+                "tenant_id": clean_tenant,
                 "external_doc_id": clean_ext_id,
-            },
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=F14_EVENT_TYPE,
-            source=F14_EVENT_SOURCE,
-            subject=f"checkpoints/{clean_chk_id}/documents/{doc_id}",
-            data={
-                "action": "document.indexed",
-                "checkpoint_id": clean_chk_id,
-                "document_id": doc_id,
-                "external_doc_id": clean_ext_id,
+                "title": clean_title,
                 "content_hash": content_hash,
-                "synced_doc_count": new_doc_count,
-            },
-        )
+                "created_at": now,
+            }
+
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=clean_tenant,
+                scope="f14.index_document",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=result,
+                status_code=201,
+            )
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                feature_code=F14_FEATURE_CODE,
+                operation="index_document",
+                units=1.0,
+                cost_micro_usd=25,
+                metadata={
+                    "checkpoint_id": clean_chk_id,
+                    "document_id": doc_id,
+                    "external_doc_id": clean_ext_id,
+                },
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=clean_tenant,
+                event_type=F14_EVENT_TYPE,
+                source=F14_EVENT_SOURCE,
+                subject=f"checkpoints/{clean_chk_id}/documents/{doc_id}",
+                data={
+                    "action": "document.indexed",
+                    "checkpoint_id": clean_chk_id,
+                    "document_id": doc_id,
+                    "external_doc_id": clean_ext_id,
+                    "content_hash": content_hash,
+                    "synced_doc_count": new_doc_count,
+                },
+            )
         self._circuit_breaker.record_success(clean_tenant)
         return result
 
@@ -800,10 +858,11 @@ class HybridSearchAdapterService:
         clean_chk_id = _require_non_empty_str(checkpoint_id, "checkpoint_id")
         valid_top_k = _validate_int_range(top_k, "top_k", min_val=1, max_val=100)
 
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn:
+            conn.execute("BEGIN")
             chk_row = conn.execute(
                 """
-                SELECT id, tenant_id, rrf_k, vector_dims
+                SELECT id, tenant_id, rrf_k, vector_dims, status
                 FROM supervideodownloader_search_sync_checkpoints_f14
                 WHERE id = ? AND tenant_id = ?
                 """,
@@ -814,6 +873,8 @@ class HybridSearchAdapterService:
                     f"Search checkpoint '{clean_chk_id}' not found for tenant '{clean_tenant}'"
                 )
 
+            if chk_row["status"] != "active":
+                raise DomainValidationError("Search checkpoint is not active.")
             rrf_k = int(chk_row["rrf_k"])
             vector_dims = int(chk_row["vector_dims"])
             valid_query_vec = _validate_embedding(
@@ -829,6 +890,17 @@ class HybridSearchAdapterService:
                 """,
                 (clean_tenant, clean_chk_id),
             ).fetchall()
+            visible_rows = []
+            for row in doc_rows:
+                try:
+                    meta = json.loads(row["metadata_json"])
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(meta, dict) and not _held_artifact(
+                    conn, clean_tenant, row["external_doc_id"], meta
+                ):
+                    visible_rows.append(row)
+            doc_rows = visible_rows
 
         total_candidates = len(doc_rows)
         if total_candidates == 0:

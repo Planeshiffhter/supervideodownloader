@@ -546,3 +546,152 @@ def test_usage_ledger_and_cloudevents_outbox(tmp_path: Path) -> None:
         assert evt["specversion"] == "1.0"
         assert evt["type"] == F14_EVENT_TYPE
         assert len(evt["signature_hmac"]) == 64
+
+
+def test_held_artifact_refused_and_legacy_result_hidden_atomically(tmp_path):
+    import sqlite3
+    from core.prod_batch10.repositories import Batch10SqliteDatabase
+
+    svc, db, _ = _make_service(tmp_path)
+    chk = svc.create_checkpoint("tenant", "operator", index_name="workspace")
+    args = ("tenant", "operator", chk["id"])
+    fields = dict(
+        external_doc_id="fixture-name",
+        title="fixture",
+        body_text="fixture text",
+        embedding=[1.0, 0, 0, 0],
+        idempotency_key="legacy",
+    )
+    legacy = svc.index_document(*args, **fields)
+    for changes in (
+        {"external_doc_id": "f02_" + "a" * 24},
+        {"metadata": {"source_kind": "transfer_artifact"}},
+        {"metadata": {"fetch_id": "unknown", "release_status": "released"}},
+    ):
+        with pytest.raises(DomainValidationError) as held:
+            svc.index_document(
+                *args, **(fields | changes | {"idempotency_key": "held"})
+            )
+        assert held.value.code == "ARTIFACT_HELD"
+    Batch10SqliteDatabase(
+        db.db_path, signing_secret=SIGNING_SECRET, encryption_key="fixture"
+    )
+    with db.connect() as conn:
+        conn.execute("""
+          INSERT INTO supervideodownloader_core_f08_state_f08
+          (id,tenant_id,scanner_name,audit_checksum,created_at,updated_at)
+          VALUES ('fixture-scanner','tenant','fixture','fixture','2026-12-22','2026-12-22')
+        """)
+        conn.execute("""
+          INSERT INTO svd_b10_f08_quarantine_records
+          (record_id,scanner_id,tenant_id,artifact_name,artifact_sha256,verdict,receipt_hmac,created_at)
+          VALUES ('fixture-record','fixture-scanner','tenant','fixture-name','fixture-sha',
+                  'clean','fixture','2026-12-22')
+        """)
+    with pytest.raises(DomainValidationError) as replay:
+        svc.index_document(*args, **fields)
+    assert replay.value.code == "ARTIFACT_HELD"
+    result = svc.hybrid_search(
+        *args, query_text="fixture", query_embedding=[1, 0, 0, 0]
+    )
+    assert result["results"] == [] and result["total_candidates"] == 0
+    other = svc.create_checkpoint("other", "operator", index_name="workspace")
+    assert (
+        svc.index_document("other", "operator", other["id"], **fields)["id"]
+        != legacy["id"]
+    )
+    with db.connect() as conn:
+        conn.execute("""
+          CREATE TRIGGER fail_document_event BEFORE INSERT ON svd_b11_cloudevents_outbox
+          BEGIN SELECT RAISE(ABORT,'fixture failure'); END
+        """)
+    safe = fields | {"external_doc_id": "safe-workspace", "idempotency_key": "retry"}
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.index_document(*args, **safe)
+    assert svc.get_checkpoint("tenant", chk["id"])["synced_doc_count"] == 1
+    with db.connect() as conn:
+        conn.execute("DROP TRIGGER fail_document_event")
+    inserted = svc.index_document(*args, **safe)
+    assert svc.index_document(*args, **safe) == inserted
+    assert (
+        svc.hybrid_search(*args, query_text="fixture", query_embedding=[1, 0, 0, 0])[
+            "results"
+        ][0]["id"]
+        == inserted["id"]
+    )
+    with db.connect() as conn:
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b11_usage_ledger WHERE tenant_id='tenant' AND operation='index_document'"
+            ).fetchone()[0]
+            == 2
+        )
+
+
+async def test_mounted_search_auth_and_declared_provenance(tmp_path, monkeypatch):
+    from contextlib import closing
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from app.services.prod_auth_guard import SqliteAuthRepository
+    from core.prod_batch11.f14_runtime import configure_f14
+    from core.prod_batch11.f14_routes import COLLECTION
+
+    monkeypatch.setenv("SVD_SIGNING_SECRET", "s" * 32)
+    monkeypatch.setenv("SVD_ENCRYPTION_KEY", "e" * 32)
+    db = tmp_path / "mounted.db"
+    with closing(SqliteAuthRepository(db)) as auth:
+        _, operator = auth.issue_api_key(
+            tenant_id="tenant", actor_id="operator", roles=["operator"]
+        )
+        _, viewer = auth.issue_api_key(
+            tenant_id="tenant", actor_id="viewer", roles=["viewer"]
+        )
+        _, foreign = auth.issue_api_key(
+            tenant_id="other", actor_id="viewer", roles=["viewer"]
+        )
+    headers = {
+        "Authorization": f"Bearer {operator}",
+        "Idempotency-Key": "fixture-index",
+    }
+    app = web.Application()
+    configure_f14(app, db)
+    async with TestClient(TestServer(app)) as client:
+        body = {"index_name": "fixture", "vector_dims": 4}
+        assert (await client.post(COLLECTION, json=body)).status == 401
+        assert (
+            await client.post(
+                COLLECTION, json=body, headers={"Authorization": f"Bearer {viewer}"}
+            )
+        ).status == 403
+        created = await client.post(COLLECTION, json=body, headers=headers)
+        assert created.status == 201
+        route = COLLECTION + "/" + (await created.json())["id"]
+        doc = {
+            "external_doc_id": "workspace",
+            "title": "fixture",
+            "body_text": "fixture text",
+            "embedding": [1, 0, 0, 0],
+            "source_kind": "transfer_artifact",
+        }
+        assert (
+            await client.post(route + "/documents", json=doc, headers=headers)
+        ).status == 409
+        doc["source_kind"] = "workspace"
+        assert (
+            await client.post(route + "/documents", json=doc, headers=headers)
+        ).status == 201
+        query = {"query_text": "fixture", "query_embedding": [1, 0, 0, 0]}
+        response = await client.post(
+            route + "/search", json=query, headers={"Authorization": f"Bearer {viewer}"}
+        )
+        assert (
+            response.status == 200 and response.headers["Cache-Control"] == "no-store"
+        )
+        assert len((await response.json())["results"]) == 1
+        assert (
+            await client.post(
+                route + "/search",
+                json=query,
+                headers={"Authorization": f"Bearer {foreign}"},
+            )
+        ).status == 404
