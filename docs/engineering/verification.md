@@ -260,6 +260,13 @@ It never publishes an artifact.
 
 Run `python -m scripts.ci.smoke_f02_runtime` in the composed checkout to
 verify the opt-in listener, authorization, persisted queue and cancellation.
+The authenticated `GET /fetches/{id}/events` suffix on the F02 collection
+returns server-sent current-status snapshots and heartbeats. Connect
+using the same protected credentials as the status endpoint. Each connection
+is bounded to 30 seconds and closes on completion or cancellation; reconnect
+to receive the current snapshot, not a historical replay. A revoked credential
+terminates the stream before the next snapshot. The stream never includes
+the source URL, artifact path or payload.
 Run the feature tests to exercise the local operator worker and TLS range
 adapter. The deployed scheduler, multi-stream transport, BLAKE3 migration
 and quarantine/release path still require separate verification.

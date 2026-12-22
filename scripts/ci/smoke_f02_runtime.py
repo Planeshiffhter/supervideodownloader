@@ -6,11 +6,22 @@ import os
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.request import Request, urlopen
 
 from app.services.prod_auth_guard import SqliteAuthRepository
 from scripts.ci.smoke_f01_runtime import request, service
 
 COLLECTION = "/api/v2/supervideodownloader/resumable-dataset-fetcher/fetches"
+
+
+def read_snapshot(stream):
+    for _ in range(12):
+        line = stream.readline()
+        if line.startswith(b"data: "):
+            return json.loads(line[6:])
+        if not line:
+            break
+    raise AssertionError("Missing status snapshot")
 
 
 def main():
@@ -50,19 +61,30 @@ def main():
             code, payload = request(base, detail, headers=headers)
             assert code == 200 and json.loads(payload) == job
             assert request(base, detail, headers={"X-API-Key": foreign})[0] == 404
-            code, payload = request(
-                base,
-                detail + "/cancel",
-                headers=headers,
-                body={"expected_version": job["version"]},
+            assert (
+                request(base, detail + "/events", headers={"X-API-Key": foreign})[0]
+                == 404
             )
-            assert code == 200 and json.loads(payload)["status"] == "cancelled"
+            events = Request(base + detail + "/events", headers=headers)
+            with urlopen(events, timeout=5) as stream:
+                assert stream.headers.get_content_type() == "text/event-stream"
+                assert read_snapshot(stream) == job
+                code, payload = request(
+                    base,
+                    detail + "/cancel",
+                    headers=headers,
+                    body={"expected_version": job["version"]},
+                )
+                assert code == 200 and json.loads(payload)["status"] == "cancelled"
+                assert read_snapshot(stream) == json.loads(payload)
+            with urlopen(events, timeout=5) as stream:
+                assert read_snapshot(stream)["status"] == "cancelled"
         with service(db, env, "--f02-api") as base:
             code, payload = request(base, detail, headers=headers)
             assert code == 200 and json.loads(payload)["status"] == "cancelled"
 
     print(
-        "F02 loopback launcher passed: authorization, queue, cancellation, restart, isolation."
+        "F02 loopback launcher passed: authorization, queue, status stream, cancellation, restart, isolation."
     )
 
 
