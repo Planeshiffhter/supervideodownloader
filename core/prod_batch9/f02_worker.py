@@ -30,7 +30,7 @@ from core.prod_batch9.repositories import (
 
 
 @contextmanager
-def _open_private_partial(output_dir: Path, name: str):
+def _open_private_partial(output_dir: Path, name: str, *, create: bool = True):
     """Open and lock one private job file relative to a trusted directory FD."""
     if os.name != "posix":
         raise OSError("The local worker requires POSIX private storage and file locks.")
@@ -47,7 +47,9 @@ def _open_private_partial(output_dir: Path, name: str):
             )
         fd = os.open(
             name,
-            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+            (os.O_RDWR | os.O_CREAT if create else os.O_RDONLY)
+            | os.O_NOFOLLOW
+            | os.O_NONBLOCK,
             0o600,
             dir_fd=directory,
         )
@@ -65,8 +67,9 @@ def _open_private_partial(output_dir: Path, name: str):
             except BlockingIOError as error:
                 raise OSError("Another worker owns the partial file.") from error
             # Persist the directory entry before the worker may commit checkpoints.
-            os.fsync(directory)
-            with os.fdopen(fd, "r+b", closefd=False) as artifact:
+            if create:
+                os.fsync(directory)
+            with os.fdopen(fd, "r+b" if create else "rb", closefd=False) as artifact:
                 yield artifact
         finally:
             os.close(fd)

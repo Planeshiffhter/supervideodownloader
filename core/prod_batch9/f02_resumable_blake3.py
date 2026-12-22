@@ -1074,6 +1074,7 @@ class ResumableBlake3FetcherService:
         )
         remaining = original["total_bytes"]
         digest = blake3() if algorithm == "blake3" else hashlib.blake2b(digest_size=32)
+        identity_digest = hashlib.sha256()
         while remaining:
             read_size = min(remaining, 1024**2)
             chunk = artifact.read(read_size)
@@ -1083,6 +1084,7 @@ class ResumableBlake3FetcherService:
                     code="ARTIFACT_LENGTH_MISMATCH",
                 )
             digest.update(chunk)
+            identity_digest.update(chunk)
             remaining -= len(chunk)
         if artifact.read(1) != b"":
             raise DomainValidationError(
@@ -1090,6 +1092,7 @@ class ResumableBlake3FetcherService:
                 code="ARTIFACT_LENGTH_MISMATCH",
             )
         actual = digest.hexdigest()
+        artifact_sha256 = identity_digest.hexdigest()
         if not hmac.compare_digest(actual, expected):
             raise DomainValidationError(
                 "Artifact digest does not match the job.",
@@ -1105,8 +1108,14 @@ class ResumableBlake3FetcherService:
                     "Artifact digest changed during verification."
                 )
             if row["status"] == "completed" and payload.get(receipt_key) == actual:
-                return self._row_to_fetch(row)
+                if payload.get("verified_artifact_sha256") == artifact_sha256:
+                    return self._row_to_fetch(row)
+                if "verified_artifact_sha256" in payload:
+                    raise DomainValidationError(
+                        "Artifact identity changed after verification."
+                    )
             payload[receipt_key] = actual
+            payload["verified_artifact_sha256"] = artifact_sha256
             next_version = version + 1
             checksum = self._compute_audit_checksum(
                 fetch_id=clean_id,
@@ -1145,9 +1154,16 @@ class ResumableBlake3FetcherService:
                 tenant_id=tenant,
                 actor_id=actor,
                 data={
-                    "action": "artifact_verified",
+                    "action": (
+                        "artifact_identity_backfilled"
+                        if row["status"] == "completed"
+                        else "artifact_verified"
+                    ),
                     "fetch_id": clean_id,
                     "version": next_version,
+                    "artifact_sha256": artifact_sha256,
+                    "artifact_size_bytes": row["total_bytes"],
+                    "release_status": "held",
                 },
             )
             return self._row_to_fetch(
@@ -1156,6 +1172,39 @@ class ResumableBlake3FetcherService:
                     (tenant, clean_id),
                 ).fetchone()
             )
+
+    def verified_artifact_identity(
+        self, *, tenant_id: str, fetch_id: str, expected_version: int
+    ) -> dict[str, Any]:
+        """Internal handoff for a private artifact; not permission to release."""
+        job = self.get_fetch(tenant_id=tenant_id, fetch_id=fetch_id)
+        if job["version"] != expected_version:
+            raise OptimisticLockError(
+                "Fetch version changed.", current_version=job["version"]
+            )
+        algorithm = "blake3" if "expected_blake3" in job else "blake2b_256"
+        expected = job["expected_" + algorithm]
+        payload = job["payload"]
+        sha256 = payload.get("verified_artifact_sha256")
+        if (
+            job["status"] != "completed"
+            or job["bytes_verified"] != job["total_bytes"]
+            or payload.get("verified_artifact_" + algorithm) != expected
+            or not isinstance(sha256, str)
+            or re.fullmatch(r"[0-9a-f]{64}", sha256) is None
+        ):
+            raise DomainValidationError(
+                "A current verified artifact identity is required.",
+                code="ARTIFACT_NOT_READY",
+            )
+        return {
+            "tenant_id": job["tenant_id"],
+            "fetch_id": job["id"],
+            "fetch_version": job["version"],
+            "size_bytes": job["total_bytes"],
+            "sha256": sha256,
+            "release_status": "held",
+        }
 
     def update_backpressure(
         self,

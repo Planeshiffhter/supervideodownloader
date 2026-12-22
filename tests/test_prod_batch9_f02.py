@@ -1014,3 +1014,61 @@ def test_blake3_algorithm_bound_resume_and_receipt(tmp_path):
         **scope, expected_version=done["version"], artifact=BytesIO(b"abc")
     )
     assert repeat["version"] == done["version"]
+
+
+def test_verified_identity_handoff_and_existing_receipt_upgrade(tmp_path):
+    db, svc = _make_service(tmp_path)
+    data = b"verified fixture"
+    identity = {"tenant_id": "tenant", "actor_id": "operator"}
+    _, job = svc.create_fetch(
+        **identity,
+        source_url=VALID_URL,
+        dataset_name="artifact",
+        total_bytes=len(data),
+        chunk_size_bytes=len(data),
+        expected_blake2b_256=blake2b_256_hex(data),
+    )
+    scope = {"tenant_id": "tenant", "fetch_id": job["id"]}
+    with pytest.raises(DomainValidationError):
+        svc.verified_artifact_identity(**scope, expected_version=1)
+    covered = svc.checkpoint_chunk(
+        **identity, fetch_id=job["id"], chunk_index=0, byte_offset=0, chunk_bytes=data
+    )
+    done = svc.verify_artifact(
+        **identity,
+        fetch_id=job["id"],
+        expected_version=covered["version"],
+        artifact=BytesIO(data),
+    )
+    receipt = svc.verified_artifact_identity(**scope, expected_version=done["version"])
+    assert receipt["sha256"] == sha256_hex(data)
+    assert receipt["release_status"] == "held" and receipt["size_bytes"] == len(data)
+    with pytest.raises(ResourceNotFoundError):
+        svc.verified_artifact_identity(
+            tenant_id="other", fetch_id=job["id"], expected_version=done["version"]
+        )
+    # Simulate an earlier completed record without the newer cross-feature identity.
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE supervideodownloader_core_f02_state_f02 SET payload_json=json_remove(payload_json, '$.verified_artifact_sha256') WHERE id=?",
+            (job["id"],),
+        )
+    with pytest.raises(DomainValidationError):
+        svc.verified_artifact_identity(**scope, expected_version=done["version"])
+    upgraded = svc.verify_artifact(
+        **identity,
+        fetch_id=job["id"],
+        expected_version=done["version"],
+        artifact=BytesIO(data),
+    )
+    assert upgraded["version"] == done["version"] + 1
+    replay = svc.verify_artifact(
+        **identity,
+        fetch_id=job["id"],
+        expected_version=upgraded["version"],
+        artifact=BytesIO(data),
+    )
+    assert replay["version"] == upgraded["version"]
+    assert svc.verified_artifact_identity(**scope, expected_version=replay["version"])[
+        "sha256"
+    ] == sha256_hex(data)
