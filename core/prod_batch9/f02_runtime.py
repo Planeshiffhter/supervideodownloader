@@ -9,6 +9,7 @@ from app.services.prod_auth_guard import (
     SqliteAuthRepository,
     load_validated_secrets,
 )
+from core.prod_batch9.f02_console import mount_f02_console
 from core.prod_batch9.f02_resumable_blake3 import ResumableBlake3FetcherService
 from core.prod_batch9.f02_routes import mount_fetch_routes
 from core.prod_batch9.repositories import Batch9SqliteDatabase
@@ -31,6 +32,7 @@ def configure_f02(app: web.Application, database: Path) -> None:
         repository = SqliteAuthRepository(database)
         try:
             mount_fetch_routes(application, ProdAuthGuard(repository, secrets), service)
+            mount_f02_console(application)
         except BaseException:
             repository.close()
             raise

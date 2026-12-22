@@ -317,3 +317,69 @@ async def test_status_stream_snapshot_restart_cancel_and_revocation(
         tail = await asyncio.wait_for(stream.content.read(), timeout=1)
         assert b"data:" not in tail
         assert (await client.get(path, headers=headers)).status == 401
+
+
+async def test_canonical_collection_and_console_share_legacy_state(
+    tmp_path, monkeypatch
+):
+    import json
+    from pathlib import Path
+
+    from core.prod_batch9.f02_console import MOUNT_PATH
+    from core.prod_batch9.f02_routes import CANONICAL_COLLECTION
+
+    contract = json.loads(
+        (
+            Path(__file__).resolve().parents[1] / "contracts/r13-f02.openapi.json"
+        ).read_text()
+    )
+    assert contract["openapi"] == "3.1.0"
+    assert set(contract["paths"]) == {
+        CANONICAL_COLLECTION,
+        CANONICAL_COLLECTION + "/{fetch_id}",
+        CANONICAL_COLLECTION + "/{fetch_id}/cancel",
+        CANONICAL_COLLECTION + "/{fetch_id}/events",
+    }
+
+    database = tmp_path / "canonical.db"
+    monkeypatch.setenv("SVD_SIGNING_SECRET", "s" * 32)
+    monkeypatch.setenv("SVD_ENCRYPTION_KEY", "e" * 32)
+    with closing(SqliteAuthRepository(database)) as auth:
+        _, key = auth.issue_api_key(
+            tenant_id="tenant", actor_id="operator", roles=["operator"]
+        )
+    headers = {"Authorization": f"Bearer {key}", "Idempotency-Key": "canonical"}
+    app = web.Application()
+    configure_f02(app, database)
+    async with TestClient(TestServer(app)) as client:
+        page = await client.get(MOUNT_PATH)
+        assert page.status == 200
+        assert page.headers["Cache-Control"] == "no-store"
+        assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
+        assert key not in await page.text()
+        script = await client.get(MOUNT_PATH + "/console.js")
+        assert script.status == 200
+        assert CANONICAL_COLLECTION in await script.text()
+        assert (await client.get(CANONICAL_COLLECTION)).status == 401
+        legacy = await client.post(FETCH_COLLECTION, json=BODY, headers=headers)
+        created = await legacy.json()
+        assert set(created) == set(
+            contract["components"]["schemas"]["FetchStatus"]["required"]
+        )
+        canonical = await client.post(CANONICAL_COLLECTION, json=BODY, headers=headers)
+        assert canonical.status == 201
+        assert await canonical.json() == created
+        detail = CANONICAL_COLLECTION + "/" + created["id"]
+        assert canonical.headers["Location"] == detail
+        assert (await (await client.get(detail, headers=headers)).json()) == created
+        assert (await (await client.get(CANONICAL_COLLECTION, headers=headers)).json())[
+            "items"
+        ] == [created]
+        cancelled = await client.post(
+            detail + "/cancel",
+            headers=headers,
+            json={"expected_version": created["version"]},
+        )
+        assert (await cancelled.json())["status"] == "cancelled"
+        stream = await client.get(detail + "/events", headers=headers)
+        assert (await read_snapshot(stream))["status"] == "cancelled"

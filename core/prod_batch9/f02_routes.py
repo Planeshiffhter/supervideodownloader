@@ -20,6 +20,9 @@ from core.prod_batch9.repositories import (
 )
 
 FETCH_COLLECTION = "/api/v2/supervideodownloader/resumable-dataset-fetcher/fetches"
+CANONICAL_COLLECTION = (
+    "/api/v2/supervideodownloader/resumable-blake3-weight-dataset-fetcher"
+)
 FETCH_STATUS = FETCH_COLLECTION + "/{fetch_id}"
 FETCH_CANCEL = FETCH_STATUS + "/cancel"
 FETCH_EVENTS = FETCH_STATUS + "/events"
@@ -147,7 +150,7 @@ def mount_fetch_routes(
         except (AuthGuardError, Batch9Error) as error:
             return _failure(error)
         response = no_store_json(_public_status(job), status=status)
-        response.headers["Location"] = FETCH_STATUS.format(fetch_id=job["id"])
+        response.headers["Location"] = request.path + "/" + job["id"]
         return response
 
     async def list_jobs(request: web.Request) -> web.Response:
@@ -259,8 +262,12 @@ def mount_fetch_routes(
             return _failure(error)
         return no_store_json(_public_status(job))
 
-    app.router.add_post(FETCH_COLLECTION, queue)
-    app.router.add_get(FETCH_COLLECTION, list_jobs)
-    app.router.add_get(FETCH_STATUS, status)
-    app.router.add_post(FETCH_CANCEL, cancel)
-    app.router.add_get(FETCH_EVENTS, events, allow_head=False)
+    # The roadmap's versioned resource is canonical. Preserve the existing
+    # collection for clients already using it, with the same idempotency scope.
+    for collection in (CANONICAL_COLLECTION, FETCH_COLLECTION):
+        detail = collection + "/{fetch_id}"
+        app.router.add_post(collection, queue)
+        app.router.add_get(collection, list_jobs)
+        app.router.add_get(detail, status)
+        app.router.add_post(detail + "/cancel", cancel)
+        app.router.add_get(detail + "/events", events, allow_head=False)
