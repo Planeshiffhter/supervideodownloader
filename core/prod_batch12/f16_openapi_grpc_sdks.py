@@ -13,6 +13,7 @@ import hmac
 import json
 import secrets
 from typing import Any
+from contextlib import closing
 
 from core.prod_batch12.repositories import (
     Batch12SharedRepository,
@@ -33,6 +34,16 @@ F16_EVENT_TYPE = "com.aether.r13.frozen_v1_0_openapi_grpc_typed_client_sdks.v1"
 F16_SOURCE = "/supervideodownloader/r13-f16/openapi-grpc-sdks"
 VALID_PROTOCOLS = frozenset({"openapi", "grpc", "dual"})
 VALID_LANGUAGES = frozenset({"python", "typescript", "go", "rust"})
+
+
+def _scopes(value: list[str] | None) -> list[str]:
+    if value is None:
+        return ["sdk:read"]
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item.strip() for item in value
+    ):
+        raise DomainValidationError("Scopes must be a list of non-empty strings.")
+    return sorted(set(item.strip() for item in value))
 
 
 class OpenApiGrpcSdkService:
@@ -95,9 +106,9 @@ class OpenApiGrpcSdkService:
             raise DomainValidationError(
                 f"protocol must be one of {sorted(VALID_PROTOCOLS)}"
             )
-        resolved_scopes = sorted(set(scopes or ["sdk:read"]))
-        if not all(isinstance(s, str) and s.strip() for s in resolved_scopes):
-            raise DomainValidationError("scopes must be non-empty strings")
+        resolved_scopes = _scopes(scopes)
+        if type(frozen) is not bool:
+            raise DomainValidationError("frozen must be boolean.")
 
         req_payload = {
             "grant_name": grant_name.strip(),
@@ -106,28 +117,49 @@ class OpenApiGrpcSdkService:
             "scopes": resolved_scopes,
             "frozen": bool(frozen),
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=tenant_id,
-            scope="f16:create_grant",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            return hit.response
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f16:create_grant",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                cached = dict(hit.response)
+                if cached.get("actor_id") != actor_id:
+                    raise DomainValidationError(
+                        "Grant replay belongs to a different actor."
+                    )
+                # Previously persisted credential material must never be returned on replay.
+                legacy = "issued_token" in cached
+                cached.pop("issued_token", None)
+                cached["token_available"] = False
+                if legacy:
+                    conn.execute(
+                        "UPDATE svd_b12_idempotency_keys SET response_json=? WHERE tenant_id=? AND scope='f16:create_grant' AND idempotency_key=?",
+                        (canonical_json(cached), tenant_id, idempotency_key),
+                    )
+                return cached
 
-        grant_id = f"grt_{secrets.token_hex(12)}"
-        raw_api_token = f"svd_v1_{secrets.token_urlsafe(24)}"
-        lookup_hash = sha256_hex(raw_api_token.encode("utf-8"))
-        salt_hex = secrets.token_hex(16)
-        pbkdf2_hash = pbkdf2_sha256_hex(raw_api_token, salt_hex, iterations=120_000)
-        now = utc_now_iso()
-        checksum = hmac_sha256_hex(
-            self._signing_secret,
-            canonical_json(
-                {"id": grant_id, "tenant_id": tenant_id, "version": 1, **req_payload}
-            ),
-        )
-        with self._db.connect() as conn:
+            grant_id = f"grt_{secrets.token_hex(12)}"
+            raw_api_token = f"svd_v1_{secrets.token_urlsafe(24)}"
+            lookup_hash = sha256_hex(raw_api_token.encode("utf-8"))
+            salt_hex = secrets.token_hex(16)
+            pbkdf2_hash = pbkdf2_sha256_hex(raw_api_token, salt_hex, iterations=120_000)
+            now = utc_now_iso()
+            checksum = hmac_sha256_hex(
+                self._signing_secret,
+                canonical_json(
+                    {
+                        "id": grant_id,
+                        "tenant_id": tenant_id,
+                        "version": 1,
+                        **req_payload,
+                    }
+                ),
+            )
             conn.execute(
                 """
                 INSERT INTO supervideodownloader_api_key_grants_f16
@@ -153,49 +185,53 @@ class OpenApiGrpcSdkService:
                     now,
                 ),
             )
-            conn.commit()
             row = conn.execute(
                 "SELECT * FROM supervideodownloader_api_key_grants_f16 WHERE id = ? AND tenant_id = ?",
                 (grant_id, tenant_id),
             ).fetchone()
 
-        result = self._row_to_grant(row)
-        result["issued_token"] = raw_api_token
-        self._shared.save_idempotency(
-            tenant_id=tenant_id,
-            scope="f16:create_grant",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
-        )
-        self._shared.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code="R13-F16",
-            operation="create_grant",
-            units=1.0,
-            cost_micro_usd=75,
-            metadata={"grant_id": grant_id, "protocol": protocol},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=F16_EVENT_TYPE,
-            source=F16_SOURCE,
-            subject=grant_id,
-            data={
-                "action": "api_grant_created",
-                "grant_id": grant_id,
-                "contract_version": req_payload["contract_version"],
-            },
-        )
-        self._breaker.record_success(tenant_id)
-        return result
+            result = self._row_to_grant(row)
+            replay = result | {"token_available": False}
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f16:create_grant",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=replay,
+                status_code=201,
+            )
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code="R13-F16",
+                operation="create_grant",
+                units=1.0,
+                cost_micro_usd=75,
+                metadata={"grant_id": grant_id, "protocol": protocol},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=tenant_id,
+                event_type=F16_EVENT_TYPE,
+                source=F16_SOURCE,
+                subject=grant_id,
+                data={
+                    "action": "api_grant_created",
+                    "grant_id": grant_id,
+                    "contract_version": req_payload["contract_version"],
+                },
+            )
+            self._breaker.record_success(tenant_id)
+            return result | {"issued_token": raw_api_token, "token_available": True}
 
     def verify_grant_token(self, tenant_id: str, raw_token: str) -> dict[str, Any]:
         self._guard(tenant_id)
+        if not isinstance(raw_token, str) or not raw_token or len(raw_token) > 512:
+            return {"valid": False, "grant_id": None}
         lookup_hash = sha256_hex(raw_token.encode("utf-8"))
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_api_key_grants_f16
@@ -217,7 +253,7 @@ class OpenApiGrpcSdkService:
 
     def list_grants(self, tenant_id: str) -> list[dict[str, Any]]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT * FROM supervideodownloader_api_key_grants_f16 WHERE tenant_id = ? ORDER BY created_at DESC",
                 (tenant_id,),
@@ -226,7 +262,7 @@ class OpenApiGrpcSdkService:
 
     def get_grant(self, tenant_id: str, grant_id: str) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM supervideodownloader_api_key_grants_f16 WHERE id = ? AND tenant_id = ?",
                 (grant_id, tenant_id),
@@ -246,7 +282,7 @@ class OpenApiGrpcSdkService:
         status: str | None = None,
     ) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM supervideodownloader_api_key_grants_f16 WHERE id = ? AND tenant_id = ?",
                 (grant_id, tenant_id),
@@ -260,13 +296,15 @@ class OpenApiGrpcSdkService:
                     current_version=current_version,
                 )
             new_scopes = (
-                json.loads(row["scopes_json"])
-                if scopes is None
-                else sorted(set(scopes))
+                json.loads(row["scopes_json"]) if scopes is None else _scopes(scopes)
             )
             new_status = row["status"] if status is None else status
             if new_status not in {"active", "revoked"}:
                 raise DomainValidationError("status must be 'active' or 'revoked'")
+            if row["status"] == "revoked" and new_status != "revoked":
+                raise DomainValidationError(
+                    "Revoked grants cannot be reactivated; issue a new grant."
+                )
             next_version = current_version + 1
             now = utc_now_iso()
             checksum = hmac_sha256_hex(
@@ -314,7 +352,7 @@ class OpenApiGrpcSdkService:
         self, tenant_id: str, actor_id: str, grant_id: str, *, expected_version: int
     ) -> dict[str, Any]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT version FROM supervideodownloader_api_key_grants_f16 WHERE id = ? AND tenant_id = ?",
                 (grant_id, tenant_id),
@@ -396,7 +434,7 @@ class OpenApiGrpcSdkService:
             f"{artifact_id}|{tenant_id}|{grant_id}|{canonical_json(manifest)}",
         )
         now = utc_now_iso()
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO svd_b12_f16_sdk_artifacts
@@ -463,7 +501,7 @@ class OpenApiGrpcSdkService:
         self, tenant_id: str, grant_id: str | None = None
     ) -> list[dict[str, Any]]:
         self._guard(tenant_id)
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
             if grant_id:
                 rows = conn.execute(
                     "SELECT * FROM svd_b12_f16_sdk_artifacts WHERE tenant_id = ? AND grant_id = ? ORDER BY created_at DESC",
