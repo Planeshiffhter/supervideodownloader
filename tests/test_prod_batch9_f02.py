@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from io import BytesIO
 from pathlib import Path
@@ -764,3 +765,193 @@ def test_resume_plan_rejects_changes_during_file_read(tmp_path):
             expected_version=job["version"],
             artifact=AdvancingStream(b"abcd"),
         )
+
+
+def test_local_range_worker_resumes_a_real_partial_file_after_interruption(tmp_path):
+    _, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "tenant-worker", "actor_id": "operator"}
+    data = b"abcdefghij"
+    _, job = svc.create_fetch(
+        **identity,
+        source_url=VALID_URL,
+        dataset_name="local-worker",
+        total_bytes=len(data),
+        chunk_size_bytes=4,
+        expected_blake2b_256=blake2b_256_hex(data),
+    )
+    source_path = tmp_path / "approved-source.bin"
+    source_path.write_bytes(data)
+    partial_path = tmp_path / "private.part"
+    calls = []
+
+    def interrupted_reader(url, offset, length):
+        calls.append((offset, length))
+        assert url == VALID_URL
+        if offset == 4:
+            raise OSError("fixture interrupted")
+        with source_path.open("rb") as source:
+            source.seek(offset)
+            return source.read(length)
+
+    with partial_path.open("w+b") as partial:
+        partial_path.chmod(0o600)
+        with pytest.raises(OSError, match="fixture interrupted"):
+            svc.run_resume(
+                **identity,
+                fetch_id=job["id"],
+                expected_version=job["version"],
+                artifact=partial,
+                read_range=interrupted_reader,
+            )
+    assert calls == [(0, 4), (4, 4)]
+    assert partial_path.read_bytes() == data[:4]
+    _, restarted = _make_service(tmp_path)
+    current = restarted.get_fetch(tenant_id=identity["tenant_id"], fetch_id=job["id"])
+    assert current["bytes_verified"] == 4
+
+    def reader(url, offset, length):
+        assert url == VALID_URL
+        calls.append((offset, length))
+        with source_path.open("rb") as source:
+            source.seek(offset)
+            return source.read(length)
+
+    with partial_path.open("r+b") as partial:
+        next_state = restarted.run_resume(
+            **identity,
+            fetch_id=job["id"],
+            expected_version=current["version"],
+            artifact=partial,
+            read_range=reader,
+            max_chunks=1,
+        )
+        assert next_state["bytes_verified"] == 8
+        assert next_state["status"] == "streaming"
+    with partial_path.open("r+b") as partial:
+        final = restarted.run_resume(
+            **identity,
+            fetch_id=job["id"],
+            expected_version=next_state["version"],
+            artifact=partial,
+            read_range=reader,
+        )
+    assert calls == [(0, 4), (4, 4), (4, 4), (8, 2)]
+    assert partial_path.read_bytes() == data
+    assert final["status"] == "completed"
+    assert final["payload"]["verified_artifact_blake2b_256"] == blake2b_256_hex(data)
+
+
+def test_range_worker_flush_failure_does_not_record_checkpoint(tmp_path, monkeypatch):
+    db, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "tenant-fsync", "actor_id": "operator"}
+    _, job = svc.create_fetch(
+        **identity,
+        source_url=VALID_URL,
+        dataset_name="durable",
+        total_bytes=4,
+        chunk_size_bytes=4,
+        expected_blake2b_256=blake2b_256_hex(b"data"),
+    )
+    partial_path = tmp_path / "storage.part"
+
+    def failed_fsync(fd):
+        raise OSError("fixture flush failed")
+
+    with partial_path.open("w+b") as partial:
+        partial_path.chmod(0o600)
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", failed_fsync)
+            with pytest.raises(OSError, match="fixture flush failed"):
+                svc.run_resume(
+                    **identity,
+                    fetch_id=job["id"],
+                    expected_version=1,
+                    artifact=partial,
+                    read_range=lambda url, offset, length: b"data",
+                )
+    current = svc.get_fetch(tenant_id=identity["tenant_id"], fetch_id=job["id"])
+    assert current["checkpoints"] == []
+    assert current["version"] == 1
+    with db.connect() as conn:
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM svd_b9_usage_ledger WHERE operation = 'checkpoint_chunk'"
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_range_worker_does_not_accept_bytes_after_cancellation(tmp_path):
+    _, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "tenant-cancel", "actor_id": "operator"}
+    _, job = svc.create_fetch(
+        **identity,
+        source_url=VALID_URL,
+        dataset_name="cancel",
+        total_bytes=4,
+        chunk_size_bytes=4,
+        expected_blake2b_256=blake2b_256_hex(b"data"),
+    )
+
+    def cancelled_reader(url, offset, length):
+        svc.update_backpressure(
+            **identity,
+            fetch_id=job["id"],
+            expected_version=1,
+            status="cancelled",
+        )
+        return b"data"
+
+    path = tmp_path / "cancel.part"
+    with path.open("w+b") as partial:
+        path.chmod(0o600)
+        with pytest.raises(OptimisticLockError):
+            svc.run_resume(
+                **identity,
+                fetch_id=job["id"],
+                expected_version=1,
+                artifact=partial,
+                read_range=cancelled_reader,
+            )
+    state = svc.get_fetch(tenant_id=identity["tenant_id"], fetch_id=job["id"])
+    assert state["status"] == "cancelled"
+    assert state["bytes_verified"] == 0
+    assert path.read_bytes() == b""
+
+
+def test_range_worker_rejects_changed_source_before_repairing_checkpoint(tmp_path):
+    _, svc = _make_service(tmp_path)
+    identity = {"tenant_id": "tenant-repair", "actor_id": "operator"}
+    _, job = svc.create_fetch(
+        **identity,
+        source_url=VALID_URL,
+        dataset_name="repair",
+        total_bytes=4,
+        chunk_size_bytes=4,
+        expected_blake2b_256=blake2b_256_hex(b"data"),
+    )
+    checkpointed = svc.checkpoint_chunk(
+        **identity,
+        fetch_id=job["id"],
+        chunk_index=0,
+        byte_offset=0,
+        chunk_bytes=b"data",
+    )
+    path = tmp_path / "repair.part"
+    path.write_bytes(b"oops")
+    path.chmod(0o600)
+    args = dict(
+        **identity, fetch_id=job["id"], expected_version=checkpointed["version"]
+    )
+    with path.open("r+b") as partial:
+        for invalid, code in (
+            (b"bad", "INVALID_CHUNK_RANGE"),
+            (b"else", "CHECKPOINT_CONFLICT"),
+        ):
+            with pytest.raises(DomainValidationError) as rejection:
+                svc.run_resume(**args, artifact=partial, read_range=lambda *_: invalid)
+            assert rejection.value.code == code
+        assert path.read_bytes() == b"oops"
+        result = svc.run_resume(**args, artifact=partial, read_range=lambda *_: b"data")
+    assert result["status"] == "completed"
+    assert path.read_bytes() == b"data"

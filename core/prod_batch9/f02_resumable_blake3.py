@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import sqlite3
+import stat
+from collections.abc import Callable
 from contextlib import closing, nullcontext
 from typing import Any, BinaryIO
 
@@ -31,6 +34,8 @@ IDEMPOTENCY_SCOPE_CREATE = "r13_f02:create_fetch"
 
 MIN_WORKER_CONCURRENCY = 1
 MAX_WORKER_CONCURRENCY = 128
+MAX_LOCAL_RANGE_BYTES = 8 * 1024**2
+MAX_RANGES_PER_PASS = 16
 HEX_64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 ALLOWED_STATUSES = frozenset(
     {
@@ -422,6 +427,7 @@ class ResumableBlake3FetcherService:
         byte_offset: int,
         chunk_bytes: bytes,
         expected_chunk_blake2b: str | None = None,
+        expected_version: int | None = None,
     ) -> dict[str, Any]:
         tenant = _validate_non_empty_str(tenant_id, "tenant_id")
         actor = _validate_non_empty_str(actor_id, "actor_id")
@@ -449,6 +455,10 @@ class ResumableBlake3FetcherService:
                     code="CHUNK_CHECKSUM_MISMATCH",
                 )
 
+        if expected_version is not None:
+            expected_version = _validate_positive_int(
+                expected_version, "expected_version"
+            )
         now = utc_now_iso()
         with closing(self._db.connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -468,6 +478,11 @@ class ResumableBlake3FetcherService:
                     f"Fetch '{clean_id}' not found for tenant '{tenant}'."
                 )
 
+            if expected_version is not None and row["version"] != expected_version:
+                raise OptimisticLockError(
+                    "Fetch changed before checkpoint commit.",
+                    current_version=row["version"],
+                )
             total = row["total_bytes"]
             chunk_size = row["chunk_size_bytes"]
             required_offset = clean_index * chunk_size
@@ -514,6 +529,12 @@ class ResumableBlake3FetcherService:
                     if key not in {"fetch_id", "tenant_id"}
                 }
                 return result
+
+            if row["status"] not in {"queued", "streaming"}:
+                raise DomainValidationError(
+                    "Fetch does not currently accept new ranges.",
+                    code="FETCH_NOT_WRITABLE",
+                )
 
             checkpoint_id = f"cp_{secrets.token_hex(12)}"
             conn.execute(
@@ -686,6 +707,14 @@ class ResumableBlake3FetcherService:
         finally:
             artifact.seek(start)
 
+        self._assert_fetch_version(tenant, clean_id, version)
+        return {
+            "version": version,
+            "reusable_chunk_indices": reusable,
+            "reusable_bytes": reusable_bytes,
+        }
+
+    def _assert_fetch_version(self, tenant: str, clean_id: str, version: int) -> None:
         with closing(self._db.connect()) as conn:
             latest = conn.execute(
                 "SELECT version FROM supervideodownloader_core_f02_state_f02 WHERE tenant_id = ? AND id = ?",
@@ -695,14 +724,134 @@ class ResumableBlake3FetcherService:
             raise ResourceNotFoundError("Fetch not found for this tenant.")
         if latest["version"] != version:
             raise OptimisticLockError(
-                "Fetch changed during resume planning.",
+                "Fetch changed during local resume work.",
                 current_version=latest["version"],
             )
-        return {
-            "version": version,
-            "reusable_chunk_indices": reusable,
-            "reusable_bytes": reusable_bytes,
-        }
+
+    def run_resume(
+        self,
+        *,
+        tenant_id: str,
+        actor_id: str,
+        fetch_id: str,
+        expected_version: int,
+        artifact: BinaryIO,
+        read_range: Callable[[str, int, int], bytes],
+        max_chunks: int = MAX_RANGES_PER_PASS,
+    ) -> dict[str, Any]:
+        """Run a bounded pass using a trusted, authorized range adapter.
+
+        The caller exclusively owns a private, pre-opened partial file for
+        this job and selects the permitted source adapter. This method does
+        not open arbitrary paths, make network requests, or publish files.
+        """
+        tenant = _validate_non_empty_str(tenant_id, "tenant_id")
+        actor = _validate_non_empty_str(actor_id, "actor_id")
+        clean_id = _validate_non_empty_str(fetch_id, "fetch_id")
+        version = _validate_positive_int(expected_version, "expected_version")
+        limit = _validate_positive_int(max_chunks, "max_chunks")
+        if limit > MAX_RANGES_PER_PASS:
+            raise DomainValidationError("Pass exceeds the local range count limit.")
+        fetch = self.get_fetch(tenant_id=tenant, fetch_id=clean_id)
+        if fetch["version"] != version:
+            raise OptimisticLockError(
+                "Fetch changed before resume.", current_version=fetch["version"]
+            )
+        if fetch["status"] not in {"queued", "streaming", "verifying"}:
+            raise DomainValidationError(
+                "Fetch is not writable; resume it explicitly first.",
+                code="FETCH_NOT_WRITABLE",
+            )
+        chunk_size = fetch["chunk_size_bytes"]
+        total = fetch["total_bytes"]
+        if chunk_size > MAX_LOCAL_RANGE_BYTES:
+            raise DomainValidationError("Chunk exceeds the local worker byte limit.")
+        fd = artifact.fileno()
+        metadata = os.fstat(fd)
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or not artifact.seekable()
+            or not artifact.writable()
+            or "a" in getattr(artifact, "mode", "")
+            or metadata.st_size > total
+            or metadata.st_nlink != 1
+            or (
+                os.name == "posix"
+                and (metadata.st_uid != os.getuid() or metadata.st_mode & 0o077)
+            )
+        ):
+            raise DomainValidationError(
+                "Resume requires a private, regular, writable partial file."
+            )
+
+        plan = self.plan_resume(
+            tenant_id=tenant,
+            fetch_id=clean_id,
+            expected_version=version,
+            artifact=artifact,
+        )
+        reusable = set(plan["reusable_chunk_indices"])
+        checkpoints = {cp["chunk_index"]: cp for cp in fetch["checkpoints"]}
+        chunk_count = (total + chunk_size - 1) // chunk_size
+        processed = 0
+        for index in range(chunk_count):
+            if index in reusable:
+                continue
+            if processed == limit:
+                break
+            offset = index * chunk_size
+            length = min(chunk_size, total - offset)
+            self._assert_fetch_version(tenant, clean_id, version)
+            data = read_range(fetch["source_url"], offset, length)
+            if not isinstance(data, bytes) or len(data) != length:
+                raise DomainValidationError(
+                    "Range adapter returned the wrong number of bytes.",
+                    code="INVALID_CHUNK_RANGE",
+                )
+            recorded = checkpoints.get(index)
+            if recorded is not None and (
+                not recorded["verified"]
+                or recorded["byte_offset"] != offset
+                or recorded["byte_length"] != length
+                or not hmac.compare_digest(
+                    blake2b_256_hex(data), recorded["blake2b_256"]
+                )
+                or not hmac.compare_digest(sha256_hex(data), recorded["sha256_hex"])
+            ):
+                raise DomainValidationError(
+                    "Replacement bytes conflict with the recorded checkpoint.",
+                    code="CHECKPOINT_CONFLICT",
+                )
+            self._assert_fetch_version(tenant, clean_id, version)
+            artifact.seek(offset)
+            if artifact.write(data) != length:
+                raise OSError("Incomplete write to the private partial file.")
+            artifact.flush()
+            os.fsync(fd)
+            fetch = self.checkpoint_chunk(
+                tenant_id=tenant,
+                actor_id=actor,
+                fetch_id=clean_id,
+                chunk_index=index,
+                byte_offset=offset,
+                chunk_bytes=data,
+                expected_version=version,
+            )
+            version = fetch["version"]
+            processed += 1
+
+        if len(reusable) + processed == chunk_count:
+            artifact.flush()
+            os.fsync(fd)
+            artifact.seek(0)
+            return self.verify_artifact(
+                tenant_id=tenant,
+                actor_id=actor,
+                fetch_id=clean_id,
+                expected_version=version,
+                artifact=artifact,
+            )
+        return fetch
 
     def verify_artifact(
         self,
