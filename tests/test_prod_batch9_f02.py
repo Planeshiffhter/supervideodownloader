@@ -955,3 +955,62 @@ def test_range_worker_rejects_changed_source_before_repairing_checkpoint(tmp_pat
         result = svc.run_resume(**args, artifact=partial, read_range=lambda *_: b"data")
     assert result["status"] == "completed"
     assert path.read_bytes() == b"data"
+
+
+def test_blake3_algorithm_bound_resume_and_receipt(tmp_path):
+    db, svc = _make_service(tmp_path)
+    # Published BLAKE3-256 vector for ASCII "abc".
+    expected = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    identity = {"tenant_id": "tenant-blake3", "actor_id": "worker"}
+    args = dict(
+        **identity,
+        source_url=VALID_URL,
+        dataset_name="vector",
+        total_bytes=3,
+        chunk_size_bytes=2,
+        idempotency_key="vector",
+    )
+    status, job = svc.create_fetch(**args, expected_blake3=expected)
+    assert status == 201 and job["expected_blake3"] == expected
+    assert "expected_blake2b_256" not in job
+    assert svc.create_fetch(**args, expected_blake3=expected) == (status, job)
+    with pytest.raises(DomainValidationError):
+        svc.create_fetch(**args, expected_blake2b_256=expected)
+    for digest in (
+        {},
+        {"expected_blake3": "bad"},
+        {"expected_blake3": expected, "expected_blake2b_256": expected},
+    ):
+        with pytest.raises(DomainValidationError):
+            svc.create_fetch(**args, **digest)
+    with db.connect() as conn:
+        stored = conn.execute(
+            "SELECT expected_blake2b_256 FROM supervideodownloader_core_f02_state_f02 WHERE id = ?",
+            (job["id"],),
+        ).fetchone()[0]
+        assert stored == "blake3:" + expected  # Old verifier fails closed.
+    scope = identity | {"fetch_id": job["id"]}
+    job = svc.checkpoint_chunk(**scope, chunk_index=0, byte_offset=0, chunk_bytes=b"ab")
+    # Reopening the service must retain the algorithm and all recorded ranges.
+    svc = ResumableBlake3FetcherService(db)
+    job = svc.checkpoint_chunk(**scope, chunk_index=1, byte_offset=2, chunk_bytes=b"c")
+    assert job["status"] == "verifying" and job["expected_blake3"] == expected
+    for candidate in (b"abd", b"ab", b"abcd"):
+        with pytest.raises(DomainValidationError):
+            svc.verify_artifact(
+                **scope, expected_version=job["version"], artifact=BytesIO(candidate)
+            )
+    assert (
+        svc.get_fetch(tenant_id=identity["tenant_id"], fetch_id=job["id"])["status"]
+        == "verifying"
+    )
+    done = svc.verify_artifact(
+        **scope, expected_version=job["version"], artifact=BytesIO(b"abc")
+    )
+    assert done["status"] == "completed"
+    assert done["payload"]["verified_artifact_blake3"] == expected
+    assert "verified_artifact_blake2b_256" not in done["payload"]
+    repeat = svc.verify_artifact(
+        **scope, expected_version=done["version"], artifact=BytesIO(b"abc")
+    )
+    assert repeat["version"] == done["version"]

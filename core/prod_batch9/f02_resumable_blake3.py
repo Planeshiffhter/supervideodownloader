@@ -14,6 +14,8 @@ from collections.abc import Callable
 from contextlib import closing, nullcontext
 from typing import Any, BinaryIO
 
+from blake3 import blake3
+
 from core.prod_batch9.f02_https_range import ApprovedHttpsRangeReader, MAX_RANGE_BYTES
 from core.prod_batch9.repositories import (
     Batch9SqliteDatabase,
@@ -82,6 +84,24 @@ def _validate_hex64(value: Any, field_name: str) -> str:
     if not HEX_64_RE.fullmatch(cleaned):
         raise DomainValidationError(f"{field_name} must be a 64-character hex string.")
     return cleaned
+
+
+def _decode_expected_digest(stored: str) -> tuple[str, str]:
+    """Read a tagged BLAKE3 digest or the legacy untagged BLAKE2b digest.
+
+    The existing non-null TEXT column remains compatible with old databases.
+    A legacy worker cannot mistake the tagged value for its 64-hex digest.
+    """
+    if isinstance(stored, str) and stored.startswith("blake3:"):
+        return "blake3", _validate_hex64(stored[7:], "expected_blake3")
+    return "blake2b-256", _validate_hex64(stored, "expected_blake2b_256")
+
+
+def _expected_fields(stored: str) -> dict[str, str]:
+    algorithm, digest = _decode_expected_digest(stored)
+    return {
+        "expected_blake3" if algorithm == "blake3" else "expected_blake2b_256": digest
+    }
 
 
 def _validate_non_empty_str(value: Any, field_name: str) -> str:
@@ -153,7 +173,7 @@ class ResumableBlake3FetcherService:
             "total_bytes": row["total_bytes"],
             "chunk_size_bytes": row["chunk_size_bytes"],
             "worker_concurrency": row["worker_concurrency"],
-            "expected_blake2b_256": row["expected_blake2b_256"],
+            **_expected_fields(row["expected_blake2b_256"]),
             "bytes_verified": row["bytes_verified"],
             "status": row["status"],
             "payload": payload,
@@ -214,7 +234,8 @@ class ResumableBlake3FetcherService:
         total_bytes: int,
         chunk_size_bytes: int = 1048576,
         worker_concurrency: int = 8,
-        expected_blake2b_256: str,
+        expected_blake2b_256: str | None = None,
+        expected_blake3: str | None = None,
         idempotency_key: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
         tenant = _validate_non_empty_str(tenant_id, "tenant_id")
@@ -232,7 +253,17 @@ class ResumableBlake3FetcherService:
         clean_total_bytes = _validate_positive_int(total_bytes, "total_bytes")
         clean_chunk_size = _validate_positive_int(chunk_size_bytes, "chunk_size_bytes")
         clean_concurrency = _validate_worker_concurrency(worker_concurrency)
-        clean_digest = _validate_hex64(expected_blake2b_256, "expected_blake2b_256")
+        if (expected_blake2b_256 is None) == (expected_blake3 is None):
+            raise DomainValidationError(
+                "Exactly one expected artifact digest is required."
+            )
+        if expected_blake3 is not None:
+            clean_digest = "blake3:" + _validate_hex64(
+                expected_blake3, "expected_blake3"
+            )
+        else:
+            clean_digest = _validate_hex64(expected_blake2b_256, "expected_blake2b_256")
+        algorithm, _ = _decode_expected_digest(clean_digest)
 
         request_payload = {
             "source_url": clean_url,
@@ -240,7 +271,7 @@ class ResumableBlake3FetcherService:
             "total_bytes": clean_total_bytes,
             "chunk_size_bytes": clean_chunk_size,
             "worker_concurrency": clean_concurrency,
-            "expected_blake2b_256": clean_digest,
+            **_expected_fields(clean_digest),
         }
         with closing(self._db.connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -259,7 +290,7 @@ class ResumableBlake3FetcherService:
             status = "queued"
             version = 1
             bytes_verified = 0
-            payload = {"hash_algorithm": "blake2b-256", "resumable": True}
+            payload = {"hash_algorithm": algorithm, "resumable": True}
             audit_checksum = self._compute_audit_checksum(
                 fetch_id=fetch_id,
                 tenant_id=tenant,
@@ -312,7 +343,7 @@ class ResumableBlake3FetcherService:
                 "total_bytes": clean_total_bytes,
                 "chunk_size_bytes": clean_chunk_size,
                 "worker_concurrency": clean_concurrency,
-                "expected_blake2b_256": clean_digest,
+                **_expected_fields(clean_digest),
                 "bytes_verified": bytes_verified,
                 "status": status,
                 "payload": payload,
@@ -1035,8 +1066,14 @@ class ResumableBlake3FetcherService:
         with closing(self._db.connect()) as conn:
             original = read(conn)
 
+        algorithm, expected = _decode_expected_digest(original["expected_blake2b_256"])
+        receipt_key = (
+            "verified_artifact_blake3"
+            if algorithm == "blake3"
+            else "verified_artifact_blake2b_256"
+        )
         remaining = original["total_bytes"]
-        digest = hashlib.blake2b(digest_size=32)
+        digest = blake3() if algorithm == "blake3" else hashlib.blake2b(digest_size=32)
         while remaining:
             read_size = min(remaining, 1024**2)
             chunk = artifact.read(read_size)
@@ -1053,7 +1090,7 @@ class ResumableBlake3FetcherService:
                 code="ARTIFACT_LENGTH_MISMATCH",
             )
         actual = digest.hexdigest()
-        if not hmac.compare_digest(actual, original["expected_blake2b_256"]):
+        if not hmac.compare_digest(actual, expected):
             raise DomainValidationError(
                 "Artifact digest does not match the job.",
                 code="ARTIFACT_DIGEST_MISMATCH",
@@ -1063,12 +1100,13 @@ class ResumableBlake3FetcherService:
             conn.execute("BEGIN IMMEDIATE")
             row = read(conn)
             payload = json.loads(row["payload_json"])
-            if (
-                row["status"] == "completed"
-                and payload.get("verified_artifact_blake2b_256") == actual
-            ):
+            if row["expected_blake2b_256"] != original["expected_blake2b_256"]:
+                raise DomainValidationError(
+                    "Artifact digest changed during verification."
+                )
+            if row["status"] == "completed" and payload.get(receipt_key) == actual:
                 return self._row_to_fetch(row)
-            payload["verified_artifact_blake2b_256"] = actual
+            payload[receipt_key] = actual
             next_version = version + 1
             checksum = self._compute_audit_checksum(
                 fetch_id=clean_id,

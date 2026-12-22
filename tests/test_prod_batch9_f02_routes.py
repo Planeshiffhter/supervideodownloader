@@ -75,6 +75,7 @@ async def test_f02_mounted_queue_auth_idempotency_and_cancellation(
             {"source_url": BODY["source_url"] + "?token=fixture"},
             {"source_url": "https://["},
             {"expected_blake2b_256": "bad"},
+            {"expected_blake3": "0" * 64},
             {"total_bytes": 1_000_000, "chunk_size_bytes": 1},
         ):
             bad = await client.post(
@@ -164,6 +165,7 @@ async def test_authenticated_queue_operator_worker_and_progress_share_database(
     tmp_path, monkeypatch
 ):
     import os
+    from blake3 import blake3
     from core.prod_batch9 import f02_resumable_blake3 as feature
     from core.prod_batch9.f02_worker import run_one
 
@@ -190,7 +192,10 @@ async def test_authenticated_queue_operator_worker_and_progress_share_database(
     app = web.Application()
     configure_f02(app, database)
     async with TestClient(TestServer(app)) as client:
-        response = await client.post(FETCH_COLLECTION, json=BODY, headers=headers)
+        body = BODY.copy()
+        body.pop("expected_blake2b_256")
+        body["expected_blake3"] = blake3(b"abcdefghij").hexdigest()
+        response = await client.post(FETCH_COLLECTION, json=body, headers=headers)
         assert response.status == 201
         job = await response.json()
         detail = FETCH_STATUS.format(fetch_id=job["id"])
@@ -237,6 +242,8 @@ async def test_authenticated_queue_operator_worker_and_progress_share_database(
         )
         assert await read_snapshot(stream) == current
         assert "private_artifact" not in current
+        stored = worker_service.get_fetch(tenant_id="tenant", fetch_id=job["id"])
+        assert stored["payload"]["verified_artifact_blake3"] == body["expected_blake3"]
         assert (storage / final["private_artifact"]).read_bytes() == b"abcdefghij"
         assert calls == [(0, 4), (4, 4), (8, 2)]
 

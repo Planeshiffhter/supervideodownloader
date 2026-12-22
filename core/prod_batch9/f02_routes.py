@@ -102,6 +102,7 @@ def mount_fetch_routes(
                 "total_bytes",
                 "chunk_size_bytes",
                 "expected_blake2b_256",
+                "expected_blake3",
             }:
                 raise DomainValidationError(
                     "Unknown job fields.", code="INVALID_PAYLOAD"
@@ -110,7 +111,10 @@ def mount_fetch_routes(
             name = body.get("dataset_name")
             total = body.get("total_bytes")
             chunk_size = body.get("chunk_size_bytes", 1024**2)
-            digest = body.get("expected_blake2b_256")
+            digest_fields = body.keys() & {"expected_blake2b_256", "expected_blake3"}
+            digest = (
+                body[next(iter(digest_fields))] if len(digest_fields) == 1 else None
+            )
             if (
                 not isinstance(url, str)
                 or not 1 <= len(url) <= 4096
@@ -136,7 +140,7 @@ def mount_fetch_routes(
                 dataset_name=name,
                 total_bytes=total,
                 chunk_size_bytes=chunk_size,
-                expected_blake2b_256=digest,
+                **{next(iter(digest_fields)): digest},
                 worker_concurrency=1,
                 idempotency_key=key,
             )
