@@ -17,7 +17,9 @@ async def health(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok"}, headers={"Cache-Control": "no-store"})
 
 
-def create_application(database: Path, *, f01_console: bool = False) -> web.Application:
+def create_application(
+    database: Path, *, f01_console: bool = False, f02_api: bool = False
+) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
 
@@ -40,4 +42,14 @@ def create_application(database: Path, *, f01_console: bool = False) -> web.Appl
 
         configure_f01(app, database)
         mount_batch9_console(app)
+    if f02_api:
+        try:
+            from core.prod_batch9.f02_runtime import configure_f02
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch9.f02_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F02 API requires a build containing the F02 feature."
+            ) from error
+        configure_f02(app, database)
     return app

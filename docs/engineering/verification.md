@@ -246,9 +246,23 @@ fetch rather than reusing old checkpoint metadata. The test suite includes
 an isolated TLS origin with a temporary OpenSSL certificate and actual
 interruption/restart. Provide the OpenSSL executable in the test environment.
 
-This is an internal worker and adapter, not a mounted API, deployed
-scheduler, multi-stream transport, or release path. Validate them separately
-before declaring the complete roadmap feature or making artifacts available.
+In a composed build, start the queue with
+`python -m core.prod_platform serve --database PATH --f02-api`.
+The authenticated F02 collection supports submission, status, listing and
+versioned cancellation. Obtain the job ID and version from the queue. Only
+a trusted local operator can invoke `python -m core.prod_batch9.f02_worker`
+with the existing database, tenant, fetch ID, expected version, exact
+approved URL, strong ETag and an existing private output directory.
+Use `--help` for the argument names. The POSIX worker locks the private
+job file, synchronizes its directory before recording checkpoints and
+keeps the artifact at its private partial filename even on completion.
+It never publishes an artifact.
+
+Run `python -m scripts.ci.smoke_f02_runtime` in the composed checkout to
+verify the opt-in listener, authorization, persisted queue and cancellation.
+Run the feature tests to exercise the local operator worker and TLS range
+adapter. The deployed scheduler, multi-stream transport, BLAKE3 migration
+and quarantine/release path still require separate verification.
 
 ### Verify hook and scanner persistence
 

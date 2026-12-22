@@ -36,7 +36,7 @@ def request(base, path, *, headers=None, body=None):
 
 
 @contextmanager
-def service(path, env):
+def service(path, env, feature_flag="--f01-console"):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -49,7 +49,7 @@ def service(path, env):
         str(path),
         "--port",
         str(port),
-        "--f01-console",
+        feature_flag,
     ]
     with subprocess.Popen(command, env=env) as child:
         try:

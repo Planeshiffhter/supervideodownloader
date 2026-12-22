@@ -25,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--f01-console", action="store_true", help="Mount the F01 console and queue API"
     )
+    serve.add_argument("--f02-api", action="store_true", help="Mount the F02 queue API")
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -39,7 +40,9 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         try:
-            app = create_application(args.database, f01_console=args.f01_console)
+            app = create_application(
+                args.database, f01_console=args.f01_console, f02_api=args.f02_api
+            )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)
             return 1

@@ -1,0 +1,70 @@
+"""Exercise the mounted F02 queue in an isolated composed process."""
+
+import hashlib
+import json
+import os
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from app.services.prod_auth_guard import SqliteAuthRepository
+from scripts.ci.smoke_f01_runtime import request, service
+
+COLLECTION = "/api/v2/supervideodownloader/resumable-dataset-fetcher/fetches"
+
+
+def main():
+    env = dict(os.environ, SVD_SIGNING_SECRET="s" * 32, SVD_ENCRYPTION_KEY="e" * 32)
+    with TemporaryDirectory(prefix="svd-f02-smoke-") as fixture:
+        db = Path(fixture) / "smoke.db"
+        with closing(SqliteAuthRepository(db)) as auth:
+            _, key = auth.issue_api_key(
+                tenant_id="smoke", actor_id="operator", roles=["operator"]
+            )
+            _, foreign = auth.issue_api_key(
+                tenant_id="other", actor_id="viewer", roles=["viewer"]
+            )
+        headers = {
+            "Content-Type": "application/json",
+            "X-API-Key": key,
+            "Idempotency-Key": "smoke-fixture",
+        }
+        body = {
+            # Creating the queue entry does not contact this fixture hostname.
+            "source_url": "https://models.example.com/reference",
+            "dataset_name": "fixture",
+            "total_bytes": 4,
+            "chunk_size_bytes": 4,
+            "expected_blake2b_256": hashlib.blake2b(
+                b"data", digest_size=32
+            ).hexdigest(),
+        }
+        with service(db, env, "--f02-api") as base:
+            assert request(base, COLLECTION)[0] == 401
+            code, payload = request(base, COLLECTION, headers=headers, body=body)
+            assert code == 201
+            job = json.loads(payload)
+            assert job["status"] == "queued"
+            detail = COLLECTION + "/" + job["id"]
+        with service(db, env, "--f02-api") as base:
+            code, payload = request(base, detail, headers=headers)
+            assert code == 200 and json.loads(payload) == job
+            assert request(base, detail, headers={"X-API-Key": foreign})[0] == 404
+            code, payload = request(
+                base,
+                detail + "/cancel",
+                headers=headers,
+                body={"expected_version": job["version"]},
+            )
+            assert code == 200 and json.loads(payload)["status"] == "cancelled"
+        with service(db, env, "--f02-api") as base:
+            code, payload = request(base, detail, headers=headers)
+            assert code == 200 and json.loads(payload)["status"] == "cancelled"
+
+    print(
+        "F02 loopback launcher passed: authorization, queue, cancellation, restart, isolation."
+    )
+
+
+if __name__ == "__main__":
+    main()
