@@ -15,6 +15,7 @@ import secrets
 import sqlite3
 from contextlib import closing
 from decimal import Decimal
+from datetime import date
 from typing import Any
 
 from core.prod_batch11.repositories import (
@@ -540,6 +541,66 @@ class TelemetryMeteringService:
                 },
             )
         return result
+
+    def transfer_usage_snapshot(
+        self, tenant_id: str, *, start_date: str, end_date: str
+    ) -> dict[str, Any]:
+        """Read source usage evidence, not a new billable charge or a fake span.
+
+        Date bounds are UTC days, start inclusive/end exclusive. Aggregate
+        operations and unit kinds independently from one consistent snapshot.
+        """
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise DomainValidationError("Tenant required.")
+        self._guard(tenant_id)
+        try:
+            start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+        except (TypeError, ValueError) as error:
+            raise DomainValidationError("Use UTC dates YYYY-MM-DD.") from error
+        if (
+            start.isoformat() != start_date
+            or end.isoformat() != end_date
+            or not 1 <= (end - start).days <= 31
+        ):
+            raise DomainValidationError("Choose a UTC range of 1 to 31 days.")
+        usage = []
+        with closing(self._db.connect()) as conn:
+            conn.execute("BEGIN")
+            for table, feature in (
+                ("svd_b9_usage_ledger", "R13-F02"),
+                ("svd_b10_usage_ledger", "R13-F08"),
+            ):
+                # Names come only from a constant list; no caller-provided SQL.
+                rows = conn.execute(
+                    f"""SELECT operation, unit_kind, count(*) AS entries, sum(units) AS units
+                        FROM {table} WHERE tenant_id=? AND feature_id=?
+                        AND created_at>=? AND created_at<?
+                        GROUP BY operation, unit_kind ORDER BY operation, unit_kind""",
+                    (tenant_id, feature, start_date, end_date),
+                ).fetchall()
+                usage.extend({"feature_id": feature, **dict(row)} for row in rows)
+            workflow = conn.execute(
+                """SELECT event_type, run_status, count(*) AS runs
+                   FROM svd_b11_f13_workflow_runs WHERE tenant_id=?
+                   AND event_type IN (?, ?) AND created_at>=? AND created_at<?
+                   AND CASE WHEN json_valid(output_json)
+                       THEN json_type(output_json, '$.source_event_id') END = 'text'
+                   GROUP BY event_type, run_status ORDER BY event_type, run_status""",
+                (
+                    tenant_id,
+                    "com.aether.r13.resumable_blake3_weight_dataset_fetcher.v1",
+                    "com.aether.r13.malware_hash_quarantine_scanner.v1",
+                    start_date,
+                    end_date,
+                ),
+            ).fetchall()
+        return {
+            "start_date": start_date,
+            "end_date": end_date,
+            "usage": usage,
+            "workflow_runs": [dict(row) for row in workflow],
+            "billing_authoritative": False,
+        }
 
     def list_spans(
         self, tenant_id: str, window_id: str | None = None

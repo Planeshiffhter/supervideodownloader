@@ -133,3 +133,127 @@ def test_span_outbox_failure_rolls_back_and_parallel_retry_meters_once(tmp_path)
             ).fetchone()[0]
             == 1
         )
+
+
+async def test_authenticated_usage_read_is_scoped_and_never_recharges(tmp_path):
+    from contextlib import closing
+    from datetime import UTC, datetime, timedelta
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from app.services.prod_auth_guard import (
+        ProdAuthGuard,
+        SqliteAuthRepository,
+        load_validated_secrets,
+    )
+    from core.prod_batch9.repositories import Batch9SqliteDatabase
+    from core.prod_batch10.repositories import Batch10SqliteDatabase
+    from core.prod_batch11.f11_usage_routes import (
+        USAGE_PATH,
+        mount_transfer_usage_routes,
+    )
+
+    path = tmp_path / "usage.db"
+    secret = {"signing_secret": "s" * 32, "encryption_key": "e" * 32}
+    db9 = Batch9SqliteDatabase(path, **secret)
+    db10 = Batch10SqliteDatabase(path, **secret)
+    db11 = Batch11SqliteDatabase(path)
+    svc = TelemetryMeteringService(db11, signing_secret=secret["signing_secret"])
+    for tenant, units in (("tenant", 4), ("other", 999)):
+        db9.record_usage(
+            tenant_id=tenant,
+            actor_id="operator",
+            feature_id="R13-F02",
+            resource_id="fixture",
+            operation="checkpoint_chunk",
+            units=units,
+            unit_kind="bytes",
+        )
+        db10.record_usage(
+            tenant_id=tenant,
+            actor_id="operator",
+            feature_id="R13-F08",
+            resource_id="fixture",
+            operation="scan_artifact",
+            units=units,
+            unit_kind="bytes",
+        )
+    with db11.connect() as conn:
+        baseline = conn.execute("SELECT count(*) FROM svd_b11_usage_ledger").fetchone()[
+            0
+        ]
+    import os
+    from unittest.mock import patch
+
+    with patch.dict(
+        os.environ,
+        {
+            "SVD_SIGNING_SECRET": secret["signing_secret"],
+            "SVD_ENCRYPTION_KEY": secret["encryption_key"],
+        },
+    ):
+        secrets = load_validated_secrets()
+    with closing(SqliteAuthRepository(path)) as auth:
+        _, key = auth.issue_api_key(
+            tenant_id="tenant", actor_id="viewer", roles=["viewer"]
+        )
+        _, other = auth.issue_api_key(
+            tenant_id="other", actor_id="viewer", roles=["viewer"]
+        )
+        app = web.Application()
+        mount_transfer_usage_routes(app, ProdAuthGuard(auth, secrets), svc)
+        today = datetime.now(UTC).date()
+        query = {
+            "start_date": today.isoformat(),
+            "end_date": (today + timedelta(days=1)).isoformat(),
+        }
+        headers = {"Authorization": f"Bearer {key}"}
+        async with TestClient(TestServer(app)) as client:
+            assert (await client.get(USAGE_PATH, params=query)).status == 401
+            assert (
+                await client.get(
+                    USAGE_PATH, params=query | {"tenant_id": "other"}, headers=headers
+                )
+            ).status == 400
+            assert (
+                await client.get(
+                    USAGE_PATH,
+                    params=query | {"end_date": query["start_date"]},
+                    headers=headers,
+                )
+            ).status == 400
+            response = await client.get(USAGE_PATH, params=query, headers=headers)
+            assert (
+                response.status == 200
+                and response.headers["Cache-Control"] == "no-store"
+            )
+            result = await response.json()
+            assert result["billing_authoritative"] is False
+            assert [(x["feature_id"], x["units"]) for x in result["usage"]] == [
+                ("R13-F02", 4.0),
+                ("R13-F08", 4.0),
+            ]
+            assert (
+                await (
+                    await client.get(USAGE_PATH, params=query, headers=headers)
+                ).json()
+                == result
+            )
+            foreign = await (
+                await client.get(
+                    USAGE_PATH,
+                    params=query,
+                    headers={"Authorization": f"Bearer {other}"},
+                )
+            ).json()
+            assert [x["units"] for x in foreign["usage"]] == [999.0, 999.0]
+    with db11.connect() as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM svd_b11_usage_ledger").fetchone()[0]
+            == baseline
+        )
+        assert (
+            conn.execute("SELECT count(*) FROM svd_b11_f11_span_samples").fetchone()[0]
+            == 0
+        )
