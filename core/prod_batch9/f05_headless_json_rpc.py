@@ -69,16 +69,20 @@ class HeadlessJsonRpcDaemonService:
         self.db.rate_limiter.consume(tenant_id)
         self.db.circuit_breaker.check(tenant_id)
 
-        cleaned_name = daemon_name.strip()
-        if not cleaned_name:
+        cleaned_name = daemon_name.strip() if isinstance(daemon_name, str) else ""
+        if not cleaned_name or len(cleaned_name) > 128:
             raise DomainValidationError("daemon_name must be a non-empty string.")
 
-        nodes = policy_nodes or [
-            "auth_check",
-            "quota_check",
-            "dispatch_rpc",
-            "append_audit",
-        ]
+        nodes = (
+            policy_nodes
+            if policy_nodes is not None
+            else [
+                "auth_check",
+                "quota_check",
+                "dispatch_rpc",
+                "append_audit",
+            ]
+        )
         edges = (
             [list(e) for e in policy_edges]
             if policy_edges is not None
@@ -95,20 +99,12 @@ class HeadlessJsonRpcDaemonService:
         )
 
         req_payload = {
+            "actor_id": actor_id,
             "daemon_name": cleaned_name,
             "policy_nodes": nodes,
             "policy_edges": edges,
             "allowed_methods": methods,
         }
-        cached = self.db.check_idempotency(
-            tenant_id=tenant_id,
-            scope="f05:create_daemon",
-            idempotency_key=idempotency_key,
-            request_payload=req_payload,
-        )
-        if cached is not None:
-            return cached
-
         now = utc_now_iso()
         daemon_id = f"f05_rpc_{secrets.token_hex(8)}"
         audit_checksum = sha256_hex(
@@ -116,7 +112,22 @@ class HeadlessJsonRpcDaemonService:
         )
         payload_obj = {"jsonrpc_version": "2.0", "fail_closed": True}
 
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cached = self.db.check_idempotency(
+                tenant_id=tenant_id,
+                scope="f05:create_daemon",
+                idempotency_key=idempotency_key,
+                request_payload=req_payload,
+                connection=conn,
+            )
+            if cached is not None:
+                if not conn.execute(
+                    "SELECT 1 FROM supervideodownloader_core_f05_state_f05 WHERE id=? AND tenant_id=?",
+                    (cached[1]["id"], tenant_id),
+                ).fetchone():
+                    raise ResourceNotFoundError("Daemon no longer exists.")
+                return cached
             conn.execute(
                 """
                 INSERT INTO supervideodownloader_core_f05_state_f05
@@ -141,44 +152,53 @@ class HeadlessJsonRpcDaemonService:
                 ),
             )
 
-        self.db.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_id=FEATURE_ID,
-            resource_id=daemon_id,
-            operation="create_daemon",
-            metadata={"allowed_methods": methods},
-        )
-        event = self.db.emit_cloudevent(
-            event_type=EVENT_TYPE,
-            source=EVENT_SOURCE,
-            subject=daemon_id,
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            data={
-                "id": daemon_id,
-                "daemon_name": cleaned_name,
-                "policy_order": policy_order,
-                "audit_checksum": audit_checksum,
-            },
-        )
-        result = self.get_daemon(tenant_id=tenant_id, daemon_id=daemon_id)
-        result["cloudevent_id"] = event["id"]
-        self.db.save_idempotency(
-            tenant_id=tenant_id,
-            scope="f05:create_daemon",
-            idempotency_key=idempotency_key,
-            request_payload=req_payload,
-            status_code=201,
-            response_payload=result,
-        )
+            self.db.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_id=FEATURE_ID,
+                resource_id=daemon_id,
+                operation="create_daemon",
+                metadata={"allowed_methods": methods},
+            )
+            event = self.db.emit_cloudevent(
+                connection=conn,
+                event_type=EVENT_TYPE,
+                source=EVENT_SOURCE,
+                subject=daemon_id,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                data={
+                    "id": daemon_id,
+                    "daemon_name": cleaned_name,
+                    "policy_order": policy_order,
+                    "audit_checksum": audit_checksum,
+                },
+            )
+            result = self._serialize_row(
+                conn.execute(
+                    "SELECT * FROM supervideodownloader_core_f05_state_f05 WHERE id=? AND tenant_id=?",
+                    (daemon_id, tenant_id),
+                ).fetchone()
+            )
+            result["audit_chain"] = []
+            result["cloudevent_id"] = event["id"]
+            self.db.save_idempotency(
+                connection=conn,
+                tenant_id=tenant_id,
+                scope="f05:create_daemon",
+                idempotency_key=idempotency_key,
+                request_payload=req_payload,
+                status_code=201,
+                response_payload=result,
+            )
         self.db.circuit_breaker.record_success(tenant_id)
         return 201, result
 
     def list_daemons(self, *, tenant_id: str) -> list[dict[str, Any]]:
         self.db.rate_limiter.consume(tenant_id, cost=0.5)
         self.db.circuit_breaker.check(tenant_id)
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_core_f05_state_f05
@@ -192,7 +212,8 @@ class HeadlessJsonRpcDaemonService:
     def get_daemon(self, *, tenant_id: str, daemon_id: str) -> dict[str, Any]:
         self.db.rate_limiter.consume(tenant_id, cost=0.5)
         self.db.circuit_breaker.check(tenant_id)
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN")
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_core_f05_state_f05
@@ -279,26 +300,41 @@ class HeadlessJsonRpcDaemonService:
                 ),
             )
 
-        self.db.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_id=FEATURE_ID,
-            resource_id=daemon_id,
-            operation="update_daemon",
-        )
-        self.db.emit_cloudevent(
-            event_type=EVENT_TYPE,
-            source=EVENT_SOURCE,
-            subject=daemon_id,
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            data={
-                "id": daemon_id,
-                "status": new_status,
-                "allowed_methods": new_methods,
-            },
-        )
-        return self.get_daemon(tenant_id=tenant_id, daemon_id=daemon_id)
+            self.db.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_id=FEATURE_ID,
+                resource_id=daemon_id,
+                operation="update_daemon",
+            )
+            self.db.emit_cloudevent(
+                connection=conn,
+                event_type=EVENT_TYPE,
+                source=EVENT_SOURCE,
+                subject=daemon_id,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                data={
+                    "id": daemon_id,
+                    "status": new_status,
+                    "allowed_methods": new_methods,
+                },
+            )
+            result = self._serialize_row(
+                conn.execute(
+                    "SELECT * FROM supervideodownloader_core_f05_state_f05 WHERE id=? AND tenant_id=?",
+                    (daemon_id, tenant_id),
+                ).fetchone()
+            )
+            result["audit_chain"] = [
+                dict(c)
+                for c in conn.execute(
+                    "SELECT * FROM svd_b9_f05_rpc_audit_chain WHERE daemon_id=? AND tenant_id=? ORDER BY rowid",
+                    (daemon_id, tenant_id),
+                )
+            ]
+            return result
 
     def dispatch_rpc(
         self,
@@ -319,7 +355,11 @@ class HeadlessJsonRpcDaemonService:
             raise DomainValidationError(
                 "jsonrpc field must be '2.0'.", code="INVALID_JSONRPC_VERSION"
             )
-        if not isinstance(request_id, str) or not request_id.strip():
+        if (
+            not isinstance(request_id, str)
+            or not request_id.strip()
+            or len(request_id) > 128
+        ):
             raise DomainValidationError("request_id must be a non-empty string.")
         if not isinstance(method, str) or not method.strip():
             raise DomainValidationError("method must be a non-empty string.")
@@ -351,11 +391,30 @@ class HeadlessJsonRpcDaemonService:
                     f"Daemon '{daemon_id}' is '{row['status']}' (fail-closed).",
                     code="DAEMON_NOT_ACTIVE",
                 )
-            allowed = set(json.loads(row["allowed_methods_json"]))
+            allowed = set(_validate_methods(json.loads(row["allowed_methods_json"])))
             if method not in allowed:
                 raise DomainValidationError(
                     f"Method '{method}' is denied by daemon policy (fail-closed).",
                     code="RPC_METHOD_DENIED",
+                )
+
+            scope = f"f05:rpc:{daemon_id}"
+            fingerprint = {"actor_id": actor_id, "method": method, "params": rpc_params}
+            cached = self.db.check_idempotency(
+                tenant_id=tenant_id,
+                scope=scope,
+                idempotency_key=request_id,
+                request_payload=fingerprint,
+                connection=conn,
+            )
+            if cached is not None:
+                return cached[1]
+            if conn.execute(
+                "SELECT 1 FROM svd_b9_f05_rpc_audit_chain WHERE tenant_id=? AND daemon_id=? AND request_id=?",
+                (tenant_id, daemon_id, request_id),
+            ).fetchone():
+                raise DomainValidationError(
+                    "Legacy RPC receipt cannot be safely replayed."
                 )
 
             last = conn.execute(
@@ -399,39 +458,60 @@ class HeadlessJsonRpcDaemonService:
                 ),
             )
 
-        self.db.record_usage(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_id=FEATURE_ID,
-            resource_id=daemon_id,
-            operation=f"rpc:{method}",
-            metadata={"request_id": request_id, "entry_hash": entry_hash},
-        )
-        self.db.emit_cloudevent(
-            event_type=EVENT_TYPE,
-            source=EVENT_SOURCE,
-            subject=daemon_id,
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            data={
-                "daemon_id": daemon_id,
-                "method": method,
-                "request_id": request_id,
-                "entry_hash": entry_hash,
-            },
-        )
-        return {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "result": {
-                "accepted": True,
-                "method": method,
-                "audit_entry_id": entry_id,
-                "prev_hash": prev_hash,
-                "entry_hash": entry_hash,
-                "signature_hmac": sig,
-            },
-        }
+            self.db.record_usage(
+                connection=conn,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_id=FEATURE_ID,
+                resource_id=daemon_id,
+                operation=f"rpc:{method}",
+                metadata={"request_id": request_id, "entry_hash": entry_hash},
+            )
+            self.db.emit_cloudevent(
+                connection=conn,
+                event_type=EVENT_TYPE,
+                source=EVENT_SOURCE,
+                subject=daemon_id,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                data={
+                    "daemon_id": daemon_id,
+                    "method": method,
+                    "request_id": request_id,
+                    "entry_hash": entry_hash,
+                },
+            )
+            response = {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "accepted": True,
+                    "executed": method == "svd.status",
+                    **(
+                        {
+                            "daemon_status": row["status"],
+                            "daemon_version": row["version"],
+                        }
+                        if method == "svd.status"
+                        else {}
+                    ),
+                    "method": method,
+                    "audit_entry_id": entry_id,
+                    "prev_hash": prev_hash,
+                    "entry_hash": entry_hash,
+                    "signature_hmac": sig,
+                },
+            }
+            self.db.save_idempotency(
+                tenant_id=tenant_id,
+                scope=scope,
+                idempotency_key=request_id,
+                request_payload=fingerprint,
+                status_code=200,
+                response_payload=response,
+                connection=conn,
+            )
+            return response
 
     def verify_audit_chain(self, *, tenant_id: str, daemon_id: str) -> dict[str, Any]:
         """Verify 100% tamper-evident hash chain and HMAC signatures for a daemon."""
@@ -473,7 +553,7 @@ class HeadlessJsonRpcDaemonService:
         """Hard cascading delete preventing resurrection."""
         self.db.rate_limiter.consume(tenant_id)
         self.db.circuit_breaker.check(tenant_id)
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
             cur = conn.execute(
                 """
                 DELETE FROM supervideodownloader_core_f05_state_f05

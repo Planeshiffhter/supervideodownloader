@@ -8,6 +8,7 @@ import ipaddress
 import json
 import secrets
 import sqlite3
+from contextlib import nullcontext
 import time
 from collections import deque
 from collections.abc import Callable
@@ -329,11 +330,12 @@ class Batch9SqliteDatabase:
         scope: str,
         idempotency_key: str | None,
         request_payload: Any,
+        connection: sqlite3.Connection | None = None,
     ) -> tuple[int, dict[str, Any]] | None:
         if not idempotency_key:
             return None
         req_hash = sha256_hex(canonical_json(request_payload).encode("utf-8"))
-        with self.connect() as conn:
+        with self.connect() if connection is None else nullcontext(connection) as conn:
             row = conn.execute(
                 """
                 SELECT request_hash, status_code, response_json
@@ -360,11 +362,12 @@ class Batch9SqliteDatabase:
         request_payload: Any,
         status_code: int,
         response_payload: dict[str, Any],
+        connection: sqlite3.Connection | None = None,
     ) -> None:
         if not idempotency_key:
             return
         req_hash = sha256_hex(canonical_json(request_payload).encode("utf-8"))
-        with self.connect() as conn:
+        with self.connect() if connection is None else nullcontext(connection) as conn:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO svd_b9_idempotency_keys
@@ -394,9 +397,10 @@ class Batch9SqliteDatabase:
         unit_kind: str = "ops",
         cost_usd: float = 0.0,
         metadata: dict[str, Any] | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> str:
         ledger_id = f"ul_{secrets.token_hex(12)}"
-        with self.connect() as conn:
+        with self.connect() if connection is None else nullcontext(connection) as conn:
             conn.execute(
                 """
                 INSERT INTO svd_b9_usage_ledger
@@ -429,13 +433,14 @@ class Batch9SqliteDatabase:
         tenant_id: str,
         actor_id: str,
         data: dict[str, Any],
+        connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         event_id = f"ce_{secrets.token_hex(12)}"
         created_at = utc_now_iso()
         data_json = canonical_json(data)
         sig_payload = f"1.0|{event_id}|{event_type}|{source}|{subject}|{tenant_id}|{created_at}|{data_json}"
         sig = hmac_sha256_hex(self.signing_secret, sig_payload)
-        with self.connect() as conn:
+        with self.connect() if connection is None else nullcontext(connection) as conn:
             conn.execute(
                 """
                 INSERT INTO svd_b9_cloudevents_outbox
