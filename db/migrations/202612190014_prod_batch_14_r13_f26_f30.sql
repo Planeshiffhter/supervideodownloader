@@ -247,7 +247,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_ocr_extraction_jobs_f30 (
     avg_confidence REAL NOT NULL,
     page_count INTEGER NOT NULL DEFAULT 1,
     markdown_output TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'completed',
+    status TEXT NOT NULL DEFAULT 'review_required',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
