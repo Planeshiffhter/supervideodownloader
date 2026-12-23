@@ -422,3 +422,23 @@ are invalid. The GET views require an authenticated tenant admin or owner.
   F01, F02 and F20. The smoke verifies the real listener and local fixture
   worker, read-only advisory views and restart/revocation. This does not
   establish payment-provider integration or production billing readiness.
+
+### Operator local-import review API (F19)
+
+Use `--f19-review` in a composed F19 build. The operator-only endpoints
+under `/api/v2/supervideodownloader/zero-friction-importer-interactive-templates`
+create an onboarding (`POST /onboardings`, JSON workspace_name/template_slug),
+accept a caller-provided local export (`POST /onboardings/{id}/imports?format=idm_csv`,
+raw application/octet-stream, maximum 1 MiB) and read the bounded review queue
+(`GET /imports/{job_id}/items`). Both POSTs require an explicit operator API
+key and a stable Idempotency-Key. GET onboarding/import lists support
+limit (1–100) and offset. Lists and receipts never expose internal signing
+material; requested items remain tenant-scoped and review-required.
+Existing legacy replays without a bound actor are rejected rather than
+manufacturing new or unauthorized receipts.
+
+Run `python -m scripts.ci.smoke_f19_foundation` with F19 and F02 present.
+The smoke confirms import does not start a job; an explicit separate operator
+queue request supplies independently trusted fixture size and digest.
+No remote download is implied. Actual interactive browser onboarding and
+review/approval workflow completion remain separate acceptance work.

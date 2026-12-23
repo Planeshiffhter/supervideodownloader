@@ -37,6 +37,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Mount the admin-only F20 advisory billing API",
     )
+    serve.add_argument(
+        "--f19-review",
+        action="store_true",
+        help="Mount the operator-only F19 local export review API",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -58,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
                 f14_search=args.f14_search,
                 f11_usage=args.f11_usage,
                 f20_billing=args.f20_billing,
+                f19_review=args.f19_review,
             )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)

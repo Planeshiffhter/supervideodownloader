@@ -25,6 +25,7 @@ def create_application(
     f14_search: bool = False,
     f11_usage: bool = False,
     f20_billing: bool = False,
+    f19_review: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -88,4 +89,14 @@ def create_application(
                 "The F20 billing API requires a build containing the F20 feature."
             ) from error
         configure_f20(app, database)
+    if f19_review:
+        try:
+            from core.prod_batch12.f19_runtime import configure_f19
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch12.f19_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F19 review API requires a build containing the F19 feature."
+            ) from error
+        configure_f19(app, database)
     return app
