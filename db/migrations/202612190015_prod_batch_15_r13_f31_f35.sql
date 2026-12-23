@@ -209,7 +209,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_autonomous_agent_runs_f35 (
     cost_spent_usd REAL NOT NULL DEFAULT 0.0,
     plan_json TEXT NOT NULL DEFAULT '[]',
     state_sha256 TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'running',
+    status TEXT NOT NULL DEFAULT 'review_pending',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL

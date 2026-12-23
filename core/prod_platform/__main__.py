@@ -111,6 +111,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Mount local offline preference PWA preview",
     )
+    serve.add_argument(
+        "--f35-review",
+        action="store_true",
+        help="Mount explicit local product status review",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -148,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
                 f32_preview=args.f32_preview,
                 f33_i18n=args.f33_i18n,
                 f34_pwa=args.f34_pwa,
+                f35_review=args.f35_review,
             )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)
