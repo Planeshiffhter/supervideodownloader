@@ -314,6 +314,10 @@ until a separate release authority exists. Canonical F02 private IDs and
 artifact-linked metadata are held; in the composed database known F08
 artifact names and hashes are held even for a clean verdict. Legacy held
 rows are excluded before ranking and from result counts, not deleted.
+Reserved quarantine record and retained-file identities are also held,
+including path aliases and nested explicit transfer provenance. Invalid
+legacy vectors are excluded, and finite extreme vectors are normalized
+before cosine scoring. Checkpoint mutations and receipts commit atomically.
 Generic workspace text is a separate input class; callers must never
 mislabel transfer data as workspace content. This is not a content-recognition
 or external search-service guarantee.
@@ -479,7 +483,10 @@ malware execution, release authorization or a comprehensive antivirus engine.
 
 Run `python -m scripts.ci.smoke_f08_local_retention` in a composed F01/F02/F08
 build. The smoke uses harmless configured blocked-hash fixtures and never
-contacts the external origins. Production quarantine policy, scanner engine
+contacts the external origins. With F14 present, add `--verify-search`
+to the same smoke to verify that real retained artifact identities stay
+out of workspace search while ordinary workspace results remain visible.
+Production quarantine policy, scanner engine
 coverage, access-control and deployment acceptance remain separate work.
 
 ### F09 local relationship administration

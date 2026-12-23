@@ -1,5 +1,6 @@
 """Real F01/F02 private scan-to-retention workflow with harmless blocked fixtures."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -23,7 +24,109 @@ from core.prod_batch10.repositories import Batch10SqliteDatabase
 from core.prod_platform.migrations import apply_all_migrations
 
 
+def verify_search(db, env, receipts):
+    """Check real mounted workspace search against private retention identities."""
+    from app.services.prod_auth_guard import SqliteAuthRepository
+    from core.prod_batch11.f14_routes import COLLECTION
+    from scripts.ci.smoke_f01_runtime import request, service
+
+    with closing(SqliteAuthRepository(db)) as auth:
+        key_id, key = auth.issue_api_key(
+            tenant_id="fixture", actor_id="operator", roles=["operator"]
+        )
+        _, foreign = auth.issue_api_key(
+            tenant_id="foreign", actor_id="operator", roles=["operator"]
+        )
+    headers = {"X-API-Key": key, "Content-Type": "application/json"}
+    with service(db, env, "--f14-search") as base:
+        code, raw = request(
+            base,
+            COLLECTION,
+            headers=headers | {"Idempotency-Key": "search"},
+            body={"index_name": "workspace", "vector_dims": 4},
+        )
+        assert code == 201
+        checkpoint = json.loads(raw)["id"]
+        documents = COLLECTION + "/" + checkpoint + "/documents"
+        search = COLLECTION + "/" + checkpoint + "/search"
+        body = {
+            "title": "fixture",
+            "body_text": "fixture workspace",
+            "embedding": [1, 0, 0, 0],
+            "source_kind": "workspace",
+        }
+        for i, receipt in enumerate(receipts):
+            for j, identity in enumerate(
+                (
+                    receipt["record_id"],
+                    "retained/" + receipt["record_id"] + ".held",
+                    receipt["artifact_name"],
+                    receipt["artifact_sha256"],
+                )
+            ):
+                code, raw = request(
+                    base,
+                    documents,
+                    headers=headers | {"Idempotency-Key": f"held-{i}-{j}"},
+                    body=body | {"external_doc_id": identity},
+                )
+                assert code == 409 and json.loads(raw)["code"] == "ARTIFACT_HELD"
+            code, raw = request(
+                base,
+                documents,
+                headers=headers | {"Idempotency-Key": f"nested-{i}"},
+                body=body
+                | {
+                    "external_doc_id": f"private-{i}",
+                    "metadata": {
+                        "provenance": [{"retention_record_id": receipt["record_id"]}]
+                    },
+                },
+            )
+            assert code == 409
+        code, raw = request(
+            base,
+            documents,
+            headers=headers | {"Idempotency-Key": "workspace-doc"},
+            body=body | {"external_doc_id": "workspace-fixture"},
+        )
+        assert code == 201
+        doc = json.loads(raw)["id"]
+        query = {"query_text": "fixture", "query_embedding": [1, 0, 0, 0]}
+        code, raw = request(base, search, headers=headers, body=query)
+        result = json.loads(raw)
+        assert (
+            code == 200
+            and result["total_candidates"] == 1
+            and result["results"][0]["id"] == doc
+        )
+        assert (
+            request(base, search, headers=headers | {"X-API-Key": foreign}, body=query)[
+                0
+            ]
+            == 404
+        )
+    with service(db, env, "--f14-search") as base:
+        assert (
+            json.loads(request(base, search, headers=headers, body=query)[1]) == result
+        )
+        with closing(SqliteAuthRepository(db)) as auth:
+            auth.revoke_api_key(key_id)
+        assert request(base, search, headers=headers, body=query)[0] == 401
+    print(
+        "F14 retained artifact search smoke passed: private aliases denied, one workspace result, tenant isolation, restart/revocation."
+    )
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--verify-search",
+        action="store_true",
+        help="Also exercise composed F14 workspace search",
+    )
+    args = parser.parse_args()
+
     with TemporaryDirectory(prefix="svd-retention-") as fixture:
         root = Path(fixture)
         db = root / "queue.db"
@@ -155,6 +258,19 @@ def main():
             cmd[cmd.index("--tenant") + 1] = "foreign"
             denied = subprocess.run(cmd, env=env, capture_output=True, text=True)
             assert denied.returncode != 0 and not denied.stdout
+        if args.verify_search:
+            with closing(batch10.connect()) as conn:
+                identities = [
+                    dict(
+                        conn.execute(
+                            """SELECT record_id,artifact_name,artifact_sha256
+                           FROM svd_b10_f08_quarantine_records WHERE tenant_id=? AND record_id=?""",
+                            ("fixture", receipt["record_id"]),
+                        ).fetchone()
+                    )
+                    for receipt in (receipt1, receipt2)
+                ]
+            verify_search(db, env, identities)
         assert (source / received["artifact"]).read_bytes() == first
         assert held2.read_bytes() == second
         with closing(batch10.connect()) as conn:
