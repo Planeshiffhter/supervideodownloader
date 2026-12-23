@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_installed_extensions_f32 (
     capabilities_json TEXT NOT NULL DEFAULT '[]',
     dependencies_json TEXT NOT NULL DEFAULT '[]',
     package_sha256 TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'enabled',
+    status TEXT NOT NULL DEFAULT 'review_required',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -112,6 +112,17 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_plugin_invocations_f32 (
     payload_sha256 TEXT NOT NULL,
     result_status TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    FOREIGN KEY (plugin_id)
+        REFERENCES supervideodownloader_installed_extensions_f32 (plugin_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS svd_b15_f32_manifest_reviews (
+    plugin_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    plugin_version INTEGER NOT NULL,
+    manifest_json TEXT NOT NULL,
     FOREIGN KEY (plugin_id)
         REFERENCES supervideodownloader_installed_extensions_f32 (plugin_id)
         ON DELETE CASCADE

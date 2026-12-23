@@ -96,6 +96,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Mount read-only F31 catalog integrity checks",
     )
+    serve.add_argument(
+        "--f32-preview",
+        action="store_true",
+        help="Mount F32 explicit declarative preview review",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -130,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
                 f29_preview=args.f29_preview,
                 f30_preview=args.f30_preview,
                 f31_integrity=args.f31_integrity,
+                f32_preview=args.f32_preview,
             )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)
