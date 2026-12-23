@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_email_domains_f26 (
     dkim_selector TEXT NOT NULL DEFAULT 'svd2026',
     mta_sts_mode TEXT NOT NULL DEFAULT 'enforce',
     reply_webhook_secret_sha256 TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'verified',
+    status TEXT NOT NULL DEFAULT 'pending_verification',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_comms_delivery_log_f26 (
     body_sha256 TEXT NOT NULL,
     dkim_signature_hmac TEXT NOT NULL,
     thread_id TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'enqueued',
+    status TEXT NOT NULL DEFAULT 'draft_metadata',
     created_at TEXT NOT NULL,
     FOREIGN KEY (domain_id)
         REFERENCES supervideodownloader_email_domains_f26 (domain_id)
@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_sso_providers_f27 (
     secret_salt_hex TEXT NOT NULL,
     secret_pbkdf2_hex TEXT NOT NULL,
     scim_enabled INTEGER NOT NULL DEFAULT 1,
-    status TEXT NOT NULL DEFAULT 'active',
+    status TEXT NOT NULL DEFAULT 'pending_verification',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -129,6 +129,30 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_enterprise_scim_sync_f27 (
 
 CREATE INDEX IF NOT EXISTS idx_f27_scim_provider
     ON supervideodownloader_enterprise_scim_sync_f27 (tenant_id, provider_id, created_at);
+
+-- Preserve local audit history across provider retirement; database-owner
+-- tampering still requires independently anchored evidence.
+CREATE TRIGGER IF NOT EXISTS f27_audit_no_update
+BEFORE UPDATE ON supervideodownloader_enterprise_scim_sync_f27
+BEGIN
+    SELECT RAISE(ABORT, 'F27 audit records are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS f27_audit_no_delete
+BEFORE DELETE ON supervideodownloader_enterprise_scim_sync_f27
+BEGIN
+    SELECT RAISE(ABORT, 'F27 audit records are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS f27_audit_same_tenant
+BEFORE INSERT ON supervideodownloader_enterprise_scim_sync_f27
+WHEN NOT EXISTS (
+    SELECT 1 FROM supervideodownloader_sso_providers_f27
+    WHERE tenant_id=NEW.tenant_id AND provider_id=NEW.provider_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'F27 audit provider tenant mismatch');
+END;
 
 -- ============================================================================
 -- R13-F28: R42 LightRAG Multi-Hop Context Enrichment
@@ -223,7 +247,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_ocr_extraction_jobs_f30 (
     avg_confidence REAL NOT NULL,
     page_count INTEGER NOT NULL DEFAULT 1,
     markdown_output TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'completed',
+    status TEXT NOT NULL DEFAULT 'review_required',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
