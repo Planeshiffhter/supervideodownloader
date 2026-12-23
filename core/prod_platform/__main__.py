@@ -91,6 +91,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Mount F30 local single-page OCR preview",
     )
+    serve.add_argument(
+        "--f31-integrity",
+        action="store_true",
+        help="Mount read-only F31 catalog integrity checks",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -124,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
                 f28_context=args.f28_context,
                 f29_preview=args.f29_preview,
                 f30_preview=args.f30_preview,
+                f31_integrity=args.f31_integrity,
             )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)

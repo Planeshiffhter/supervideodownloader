@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_deployment_release_meta_f31 (
     air_gapped INTEGER NOT NULL DEFAULT 1,
     helm_values_yaml TEXT NOT NULL,
     attestation_hmac TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'staged',
+    status TEXT NOT NULL DEFAULT 'draft',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
