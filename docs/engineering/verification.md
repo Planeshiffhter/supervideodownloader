@@ -440,8 +440,16 @@ manufacturing new or unauthorized receipts.
 Run `python -m scripts.ci.smoke_f19_foundation` with F19 and F02 present.
 The smoke confirms import does not start a job; an explicit separate operator
 queue request supplies independently trusted fixture size and digest.
-No remote download is implied. Actual interactive browser onboarding and
-review/approval workflow completion remain separate acceptance work.
+No remote download is implied. With the updated F19 feature present,
+open `/workspace/batch-12/f19` on the same listener. An operator can
+create a workspace, select a local export, and inspect review-required
+links. The key stays in browser memory, requests omit cookies and redirects,
+and links are rendered as inert text. Lost responses can be retried with
+the same request key while the console remains connected. Disconnect clears
+private results. Run `python -m scripts.ci.smoke_f19_browser` in the
+composed F19/F02 build with Qt WebEngine (offscreen is supported).
+This tests the review UI, not approval, remote download, or scheduling.
+Durable approval and desktop template workflow remain acceptance work.
 
 ### F08 private quarantine retention
 
