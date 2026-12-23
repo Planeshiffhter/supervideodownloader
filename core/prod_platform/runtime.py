@@ -30,6 +30,7 @@ def create_application(
     f22_collab: bool = False,
     f05_rpc: bool = False,
     f23_analytics: bool = False,
+    f24_pdf: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -143,4 +144,14 @@ def create_application(
                 "The F23 analytics API requires a build containing the F23 feature."
             ) from error
         configure_f23(app, database)
+    if f24_pdf:
+        try:
+            from core.prod_batch13.f24_runtime import configure_f24
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch13.f24_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F24 PDF API requires a build containing the F24 feature."
+            ) from error
+        configure_f24(app, database)
     return app

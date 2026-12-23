@@ -189,7 +189,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_export_templates_f24 (
     header_text TEXT NOT NULL DEFAULT '',
     footer_text TEXT NOT NULL DEFAULT '',
     watermark_text TEXT NOT NULL DEFAULT '',
-    schema_version TEXT NOT NULL DEFAULT 'pdf-a-1b',
+    schema_version TEXT NOT NULL DEFAULT 'pdf-1.4',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,

@@ -218,3 +218,15 @@ def test_requesting_uninstalled_f23_is_not_a_health_only_fallback(
     assert main(["serve", "--database", str(database), "--f23-analytics"]) == 1
     assert "requires a build containing the F23 feature" in capsys.readouterr().err
     assert not database.exists()
+
+
+def test_requesting_uninstalled_f24_is_not_a_health_only_fallback(
+    tmp_path, monkeypatch, capsys
+):
+    from core.prod_platform.__main__ import main
+
+    monkeypatch.setitem(sys.modules, "core.prod_batch13.f24_runtime", None)
+    database = tmp_path / "uninstalled-f24.db"
+    assert main(["serve", "--database", str(database), "--f24-pdf"]) == 1
+    assert "requires a build containing the F24 feature" in capsys.readouterr().err
+    assert not database.exists()
