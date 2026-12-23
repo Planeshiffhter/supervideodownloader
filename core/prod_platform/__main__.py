@@ -45,6 +45,11 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--f09-rebac", action="store_true", help="Mount local F09 relationship API"
     )
+    serve.add_argument(
+        "--f22-collab",
+        action="store_true",
+        help="Mount tenant-shared F22 collaboration API",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -68,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
                 f20_billing=args.f20_billing,
                 f19_review=args.f19_review,
                 f09_rebac=args.f09_rebac,
+                f22_collab=args.f22_collab,
             )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)

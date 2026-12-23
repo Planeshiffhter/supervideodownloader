@@ -506,3 +506,27 @@ a local relationship only, never an external Authzed ZedToken or resource
 release authorization. Actual Authzed and resource-enforcement integration
 are separate work. Run `python -m scripts.ci.smoke_f09_foundation` with F09
 present for isolated loopback grant/revoke, restart and credential tests.
+
+### Tenant-shared F22 co-editing and presence
+
+Use the composed F22 build with `serve --f22-collab`. The local collection
+`/api/v2/supervideodownloader/r11-crdt-multiplayer-co-editing-presence/documents`
+accepts operator-key POSTs for tenant-shared LWW register documents
+(room_slug, title, initial_state, max_concurrent_editors) and
+`/{doc_id}/delta` (operations, expected_version); both use stable
+Idempotency-Key. Each operation carries key, clock and value or an
+explicit deletion flag. Actor comes from the authenticated principal;
+a conflicting actor claim is rejected. Concurrent stale revisions
+require a fresh read and explicit retry. Identical replay returns a
+receipt without re-metering. Snapshot, vector clock, usage, event and
+receipt commit together. The bounded register order converges for
+equal clocks; deletion wins same-actor/clock ties.
+`/{doc_id}/presence` accepts cursor and lamport_clock. The capacity
+check is serialized; idle editor slots expire after 60 seconds and an
+older heartbeat cannot overwrite a newer cursor. GET `/{doc_id}` is
+tenant-viewer authorized. Rooms are tenant-shared, not per-document
+ACLs; do not use these routes for private artifacts or as release authority.
+Run `python -m scripts.ci.smoke_f22_foundation` for two-client local
+edits, conflict/retry, presence, restart and revocation. This is LWW
+register collaboration, not a rich-text sequence CRDT, WebSocket
+presence broadcast or external collaboration provider integration.

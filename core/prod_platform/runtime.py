@@ -27,6 +27,7 @@ def create_application(
     f20_billing: bool = False,
     f19_review: bool = False,
     f09_rebac: bool = False,
+    f22_collab: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -110,4 +111,14 @@ def create_application(
                 "The F09 relationship API requires a build containing the F09 feature."
             ) from error
         configure_f09(app, database)
+    if f22_collab:
+        try:
+            from core.prod_batch13.f22_runtime import configure_f22
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch13.f22_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F22 collaboration API requires a build containing the F22 feature."
+            ) from error
+        configure_f22(app, database)
     return app
