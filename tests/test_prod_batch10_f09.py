@@ -414,3 +414,68 @@ def test_permission_and_revision_share_a_read_snapshot(tmp_path, monkeypatch):
     for token in (True, 1.5, "2"):
         with pytest.raises(DomainValidationError, match="non-negative integer"):
             service.check_permission(**args, min_zed_token=token)
+
+
+def test_relationship_mutations_roll_back_audit_and_revoke(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    db, svc = _make_service(tmp_path)
+    create = dict(
+        tenant_id="tenant",
+        actor_id="user:admin",
+        namespace="fixture",
+        idempotency_key="same",
+    )
+    with closing(db.connect()) as conn, conn:
+        conn.execute("""CREATE TRIGGER reject_f09_event BEFORE INSERT ON svd_b10_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT,'fixture outage'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.create_policy(**create)
+    assert svc.list_policies(tenant_id="tenant") == []
+    with closing(db.connect()) as conn, conn:
+        assert (
+            conn.execute("SELECT count(*) FROM svd_b10_idempotency_keys").fetchone()[0]
+            == 0
+        )
+        assert (
+            conn.execute("SELECT count(*) FROM svd_b10_usage_ledger").fetchone()[0] == 0
+        )
+        conn.execute("DROP TRIGGER reject_f09_event")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = list(pool.map(lambda _: svc.create_policy(**create), range(2)))
+    assert a == b
+    with pytest.raises(DomainValidationError):
+        svc.create_policy(**(create | {"actor_id": "user:other"}))
+    policy = a[1]
+    fields = dict(
+        tenant_id="tenant",
+        policy_id=policy["id"],
+        object_ref="video:fixture",
+        relation="viewer",
+        subject_ref="user:alice",
+    )
+    actor = {"actor_id": "user:admin"}
+    with closing(db.connect()) as conn, conn:
+        conn.execute("""CREATE TRIGGER reject_f09_event BEFORE INSERT ON svd_b10_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT,'fixture outage'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.write_tuple(**fields, **actor, expected_version=1)
+    assert svc.check_permission(**fields)["allowed"] is False
+    assert svc.get_policy(tenant_id="tenant", policy_id=policy["id"])["version"] == 1
+    with closing(db.connect()) as conn, conn:
+        conn.execute("DROP TRIGGER reject_f09_event")
+    assert svc.write_tuple(**fields, **actor, expected_version=1)["active"] is True
+    assert svc.check_permission(**fields)["allowed"] is True
+    revoked = svc.write_tuple(**fields, **actor, expected_version=2, active=False)
+    assert revoked["active"] is False and revoked["version"] == 3
+    assert svc.check_permission(**fields, min_zed_token=3) == {
+        "allowed": False,
+        "zed_token": 3,
+        "fail_closed": True,
+    }
+    with pytest.raises(OptimisticLockError):
+        svc.write_tuple(**fields, **actor, expected_version=2)
+    svc.delete_policy(tenant_id="tenant", actor_id="user:admin", policy_id=policy["id"])
+    with pytest.raises(ResourceNotFoundError):
+        svc.create_policy(**create)

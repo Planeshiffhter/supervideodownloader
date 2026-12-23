@@ -33,7 +33,7 @@ def _require_non_empty(value: str, field_name: str) -> str:
 
 def _validate_ref(value: str, field_name: str) -> str:
     cleaned = _require_non_empty(value, field_name)
-    if not _REF_PATTERN.match(cleaned):
+    if len(cleaned) > 256 or not _REF_PATTERN.fullmatch(cleaned):
         raise DomainValidationError(
             f"{field_name} must use 'type:id' format.",
             code="INVALID_REF_FORMAT",
@@ -112,40 +112,53 @@ class R22RebacIsolationService:
         clean_tenant = _require_non_empty(tenant_id, "tenant_id")
         clean_actor = _require_non_empty(actor_id, "actor_id")
         clean_namespace = _require_non_empty(namespace, "namespace")
-        clean_fail_closed = bool(fail_closed)
+        if fail_closed is not True:
+            raise DomainValidationError("Policy must fail closed.")
+        clean_fail_closed = True
 
         self.db.circuit_breaker.check(clean_tenant)
         self.db.rate_limiter.consume(clean_tenant)
 
         request_payload = {
+            "actor_id": clean_actor,
             "namespace": clean_namespace,
             "fail_closed": clean_fail_closed,
         }
-        cached = self.db.check_idempotency(
-            tenant_id=clean_tenant,
-            scope=IDEMPOTENCY_SCOPE,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-        )
-        if cached is not None:
-            self.db.circuit_breaker.record_success(clean_tenant)
-            return cached
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cached = self.db.check_idempotency(
+                connection=conn,
+                tenant_id=clean_tenant,
+                scope=IDEMPOTENCY_SCOPE,
+                idempotency_key=idempotency_key,
+                request_payload=request_payload,
+            )
+            if cached is not None:
+                if (
+                    conn.execute(
+                        "SELECT 1 FROM supervideodownloader_reliability_incidents_f09 WHERE tenant_id=? AND id=?",
+                        (clean_tenant, cached[1]["id"]),
+                    ).fetchone()
+                    is None
+                ):
+                    raise ResourceNotFoundError("Policy no longer exists.")
+                self.db.circuit_breaker.record_success(clean_tenant)
+                return cached
 
-        policy_id = f"pol_{secrets.token_hex(12)}"
-        zed_token = 1
-        version = 1
-        now = utc_now_iso()
-        checksum = _audit_checksum(
-            policy_id=policy_id,
-            tenant_id=clean_tenant,
-            namespace=clean_namespace,
-            zed_token=zed_token,
-            fail_closed=clean_fail_closed,
-            version=version,
-        )
-        payload = {"created_by": clean_actor, "namespace": clean_namespace}
+            policy_id = f"pol_{secrets.token_hex(12)}"
+            zed_token = 1
+            version = 1
+            now = utc_now_iso()
+            checksum = _audit_checksum(
+                policy_id=policy_id,
+                tenant_id=clean_tenant,
+                namespace=clean_namespace,
+                zed_token=zed_token,
+                fail_closed=clean_fail_closed,
+                version=version,
+            )
+            payload = {"created_by": clean_actor, "namespace": clean_namespace}
 
-        with self.db.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO supervideodownloader_reliability_incidents_f09
@@ -168,51 +181,57 @@ class R22RebacIsolationService:
                 ),
             )
 
-        response: dict[str, Any] = {
-            "id": policy_id,
-            "tenant_id": clean_tenant,
-            "idempotency_key": idempotency_key,
-            "namespace": clean_namespace,
-            "zed_token": zed_token,
-            "fail_closed": clean_fail_closed,
-            "status": "healthy",
-            "payload": payload,
-            "audit_checksum": checksum,
-            "version": version,
-            "created_at": now,
-            "updated_at": now,
-        }
-
-        self.db.save_idempotency(
-            tenant_id=clean_tenant,
-            scope=IDEMPOTENCY_SCOPE,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-            status_code=201,
-            response_payload=response,
-        )
-        self.db.record_usage(
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            feature_id=FEATURE_ID,
-            resource_id=policy_id,
-            operation="create_policy",
-            metadata={"namespace": clean_namespace, "fail_closed": clean_fail_closed},
-        )
-        self.db.emit_cloudevent(
-            event_type=CLOUDEVENT_TYPE,
-            source=CLOUDEVENT_SOURCE,
-            subject=f"policy/{policy_id}",
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            data={
-                "action": "policy_created",
-                "policy_id": policy_id,
+            response: dict[str, Any] = {
+                "id": policy_id,
+                "tenant_id": clean_tenant,
+                "idempotency_key": idempotency_key,
                 "namespace": clean_namespace,
                 "zed_token": zed_token,
                 "fail_closed": clean_fail_closed,
-            },
-        )
+                "status": "healthy",
+                "payload": payload,
+                "audit_checksum": checksum,
+                "version": version,
+                "created_at": now,
+                "updated_at": now,
+            }
+
+            self.db.save_idempotency(
+                connection=conn,
+                tenant_id=clean_tenant,
+                scope=IDEMPOTENCY_SCOPE,
+                idempotency_key=idempotency_key,
+                request_payload=request_payload,
+                status_code=201,
+                response_payload=response,
+            )
+            self.db.record_usage(
+                connection=conn,
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                feature_id=FEATURE_ID,
+                resource_id=policy_id,
+                operation="create_policy",
+                metadata={
+                    "namespace": clean_namespace,
+                    "fail_closed": clean_fail_closed,
+                },
+            )
+            self.db.emit_cloudevent(
+                connection=conn,
+                event_type=CLOUDEVENT_TYPE,
+                source=CLOUDEVENT_SOURCE,
+                subject=f"policy/{policy_id}",
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                data={
+                    "action": "policy_created",
+                    "policy_id": policy_id,
+                    "namespace": clean_namespace,
+                    "zed_token": zed_token,
+                    "fail_closed": clean_fail_closed,
+                },
+            )
         self.db.circuit_breaker.record_success(clean_tenant)
         return 201, response
 
@@ -221,7 +240,7 @@ class R22RebacIsolationService:
         self.db.circuit_breaker.check(clean_tenant)
         self.db.rate_limiter.consume(clean_tenant)
 
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_reliability_incidents_f09
@@ -240,7 +259,8 @@ class R22RebacIsolationService:
         self.db.circuit_breaker.check(clean_tenant)
         self.db.rate_limiter.consume(clean_tenant)
 
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN")
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_reliability_incidents_f09
@@ -276,6 +296,7 @@ class R22RebacIsolationService:
         object_ref: str,
         relation: str,
         subject_ref: str,
+        active: bool = True,
     ) -> dict[str, Any]:
         clean_tenant = _require_non_empty(tenant_id, "tenant_id")
         clean_actor = _require_non_empty(actor_id, "actor_id")
@@ -284,13 +305,22 @@ class R22RebacIsolationService:
         clean_relation = _require_non_empty(relation, "relation")
         clean_subject_ref = _validate_ref(subject_ref, "subject_ref")
 
+        if (
+            type(expected_version) is not int
+            or expected_version < 1
+            or type(active) is not bool
+        ):
+            raise DomainValidationError(
+                "Positive version and explicit active flag required."
+            )
         self.db.circuit_breaker.check(clean_tenant)
         self.db.rate_limiter.consume(clean_tenant)
 
         now = utc_now_iso()
         new_tuple_id = f"tup_{secrets.token_hex(12)}"
 
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_reliability_incidents_f09
@@ -310,6 +340,22 @@ class R22RebacIsolationService:
                     current_version=current_version,
                 )
 
+            if (
+                not active
+                and conn.execute(
+                    """SELECT 1 FROM svd_b10_f09_rebac_tuples WHERE tenant_id=? AND policy_id=?
+                   AND object_ref=? AND relation=? AND subject_ref=? AND active=1""",
+                    (
+                        clean_tenant,
+                        clean_policy_id,
+                        clean_object_ref,
+                        clean_relation,
+                        clean_subject_ref,
+                    ),
+                ).fetchone()
+                is None
+            ):
+                raise ResourceNotFoundError("Active relationship not found.")
             new_version = current_version + 1
             new_zed_token: int = row["zed_token"] + 1
             checksum = _audit_checksum(
@@ -358,9 +404,9 @@ class R22RebacIsolationService:
                 INSERT INTO svd_b10_f09_rebac_tuples
                 (tuple_id, policy_id, tenant_id, object_ref, relation, subject_ref,
                  zed_token, active, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(tenant_id, policy_id, object_ref, relation, subject_ref)
-                DO UPDATE SET zed_token = excluded.zed_token, active = 1
+                DO UPDATE SET zed_token = excluded.zed_token, active = excluded.active
                 """,
                 (
                     new_tuple_id,
@@ -370,6 +416,7 @@ class R22RebacIsolationService:
                     clean_relation,
                     clean_subject_ref,
                     new_zed_token,
+                    int(active),
                     now,
                 ),
             )
@@ -388,40 +435,42 @@ class R22RebacIsolationService:
                 ),
             ).fetchone()
 
-        result = _serialize_tuple_row(tuple_row)
-        result["version"] = new_version
-        result["audit_checksum"] = checksum
+            result = _serialize_tuple_row(tuple_row)
+            result["version"] = new_version
+            result["audit_checksum"] = checksum
 
-        self.db.record_usage(
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            feature_id=FEATURE_ID,
-            resource_id=clean_policy_id,
-            operation="write_tuple",
-            metadata={
-                "object_ref": clean_object_ref,
-                "relation": clean_relation,
-                "subject_ref": clean_subject_ref,
-                "zed_token": new_zed_token,
-            },
-        )
-        self.db.emit_cloudevent(
-            event_type=CLOUDEVENT_TYPE,
-            source=CLOUDEVENT_SOURCE,
-            subject=f"policy/{clean_policy_id}",
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            data={
-                "action": "tuple_written",
-                "policy_id": clean_policy_id,
-                "tuple_id": result["tuple_id"],
-                "object_ref": clean_object_ref,
-                "relation": clean_relation,
-                "subject_ref": clean_subject_ref,
-                "zed_token": new_zed_token,
-                "version": new_version,
-            },
-        )
+            self.db.record_usage(
+                connection=conn,
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                feature_id=FEATURE_ID,
+                resource_id=clean_policy_id,
+                operation="write_tuple" if active else "revoke_tuple",
+                metadata={
+                    "object_ref": clean_object_ref,
+                    "relation": clean_relation,
+                    "subject_ref": clean_subject_ref,
+                    "zed_token": new_zed_token,
+                },
+            )
+            self.db.emit_cloudevent(
+                connection=conn,
+                event_type=CLOUDEVENT_TYPE,
+                source=CLOUDEVENT_SOURCE,
+                subject=f"policy/{clean_policy_id}",
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                data={
+                    "action": "tuple_written" if active else "tuple_revoked",
+                    "policy_id": clean_policy_id,
+                    "tuple_id": result["tuple_id"],
+                    "object_ref": clean_object_ref,
+                    "relation": clean_relation,
+                    "subject_ref": clean_subject_ref,
+                    "zed_token": new_zed_token,
+                    "version": new_version,
+                },
+            )
         self.db.circuit_breaker.record_success(clean_tenant)
         return result
 
@@ -451,7 +500,7 @@ class R22RebacIsolationService:
             conn.execute("BEGIN")
             policy_row = conn.execute(
                 """
-                SELECT zed_token, fail_closed
+                SELECT zed_token, fail_closed, status
                 FROM supervideodownloader_reliability_incidents_f09
                 WHERE tenant_id = ? AND id = ?
                 """,
@@ -486,7 +535,9 @@ class R22RebacIsolationService:
                 ),
             ).fetchone()
 
-        allowed = tuple_row is not None
+        allowed = (
+            tuple_row is not None and fail_closed and policy_row["status"] == "healthy"
+        )
         self.db.record_usage(
             tenant_id=clean_tenant,
             actor_id=clean_subject_ref,
@@ -522,7 +573,8 @@ class R22RebacIsolationService:
         self.db.circuit_breaker.check(clean_tenant)
         self.db.rate_limiter.consume(clean_tenant)
 
-        with self.db.connect() as conn:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT namespace, zed_token FROM supervideodownloader_reliability_incidents_f09
@@ -542,26 +594,28 @@ class R22RebacIsolationService:
                 (clean_tenant, clean_policy_id),
             )
 
-        self.db.record_usage(
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            feature_id=FEATURE_ID,
-            resource_id=clean_policy_id,
-            operation="delete_policy",
-            metadata={"namespace": row["namespace"]},
-        )
-        self.db.emit_cloudevent(
-            event_type=CLOUDEVENT_TYPE,
-            source=CLOUDEVENT_SOURCE,
-            subject=f"policy/{clean_policy_id}",
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            data={
-                "action": "policy_deleted",
-                "policy_id": clean_policy_id,
-                "namespace": row["namespace"],
-                "zed_token": row["zed_token"],
-            },
-        )
+            self.db.record_usage(
+                connection=conn,
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                feature_id=FEATURE_ID,
+                resource_id=clean_policy_id,
+                operation="delete_policy",
+                metadata={"namespace": row["namespace"]},
+            )
+            self.db.emit_cloudevent(
+                connection=conn,
+                event_type=CLOUDEVENT_TYPE,
+                source=CLOUDEVENT_SOURCE,
+                subject=f"policy/{clean_policy_id}",
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                data={
+                    "action": "policy_deleted",
+                    "policy_id": clean_policy_id,
+                    "namespace": row["namespace"],
+                    "zed_token": row["zed_token"],
+                },
+            )
         self.db.circuit_breaker.record_success(clean_tenant)
         return {"deleted": True, "id": clean_policy_id}
