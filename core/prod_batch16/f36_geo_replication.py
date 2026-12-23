@@ -1,9 +1,11 @@
-"""R13-F36: Active-Active Multi-Region Geo-Replication (HLC Last-Write-Wins + RPO Topology)."""
+"""R13-F36: bounded local conflict-resolution journal, not a regional transport."""
 
 from __future__ import annotations
 
 import json
+import re
 import secrets
+import sqlite3
 from typing import Any
 
 from core.prod_batch16.repositories import (
@@ -19,10 +21,40 @@ from core.prod_batch16.repositories import (
 FEATURE_CODE = "R13-F36"
 CLOUDEVENT_TYPE = "com.aether.r13.active_active_multi_region_geo_replication.v1"
 VALID_STRATEGIES = frozenset({"lww_hlc", "home_wins"})
+REGION = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+){1,5}")
+ENTITY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+
+def region(value):
+    if (
+        not isinstance(value, str)
+        or len(value) > 48
+        or not REGION.fullmatch(value.strip().lower())
+    ):
+        raise DomainValidationError("Invalid region label.")
+    return value.strip().lower()
+
+
+def payload_text(value):
+    if not isinstance(value, dict):
+        raise DomainValidationError("Event payload must be a JSON object.")
+    try:
+        raw = json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        )
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise DomainValidationError("Invalid event payload.") from exc
+    if len(raw) > 16384:
+        raise DomainValidationError("Event payload exceeds the local limit.")
+    return raw
 
 
 class GeoReplicationService:
-    """Live SQLite service for R13-F36 active-active multi-region geo-replication."""
+    """Records tenant-owned local plans and deterministic winning fixture events."""
 
     def __init__(self, db: Batch16SqliteDatabase) -> None:
         self.db = db
@@ -37,105 +69,103 @@ class GeoReplicationService:
             "replica_regions": json.loads(row["replica_regions_json"]),
             "conflict_strategy": row["conflict_strategy"],
             "rpo_seconds": int(row["rpo_seconds"]),
-            "status": row["status"],
+            "status": "local_plan"
+            if row["status"] == "local_plan"
+            else "legacy_unverified",
             "version": int(row["version"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "regional_replication_verified": False,
+            "rpo_verified": False,
         }
+
+    def _find(self, conn, tenant, ident, actor=None):
+        row = conn.execute(
+            "SELECT * FROM supervideodownloader_region_topology_f36 WHERE tenant_id=? AND topology_id=?",
+            (tenant, ident),
+        ).fetchone()
+        if row is None or (actor is not None and row["actor_id"] != actor):
+            raise ResourceNotFoundError("Topology not found.")
+        return row
 
     def list_topologies(self, tenant_id: str) -> list[dict[str, Any]]:
         self.db.enforce_guards(tenant_id)
-        with self.db.connect() as conn:
+        with self.db.use_connection() as conn:
             rows = conn.execute(
-                """
-                SELECT * FROM supervideodownloader_region_topology_f36
-                WHERE tenant_id = ?
-                ORDER BY created_at DESC
-                """,
+                "SELECT * FROM supervideodownloader_region_topology_f36 WHERE tenant_id=? ORDER BY created_at DESC LIMIT 256",
                 (tenant_id,),
             ).fetchall()
         return [self._row_to_topology(r) for r in rows]
 
-    def get_topology(self, tenant_id: str, topology_id: str) -> dict[str, Any]:
+    def get_topology(
+        self, tenant_id: str, topology_id: str, actor_id: str | None = None
+    ) -> dict[str, Any]:
         self.db.enforce_guards(tenant_id)
-        with self.db.connect() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM supervideodownloader_region_topology_f36
-                WHERE tenant_id = ? AND topology_id = ?
-                """,
-                (tenant_id, topology_id),
-            ).fetchone()
-            if row is None:
-                raise ResourceNotFoundError(
-                    f"Topology '{topology_id}' not found for tenant '{tenant_id}'."
-                )
+        with self.db.use_connection() as conn:
+            conn.execute("BEGIN")
+            row = self._find(conn, tenant_id, topology_id, actor_id)
             events = conn.execute(
-                """
-                SELECT * FROM supervideodownloader_replication_events_f36
-                WHERE tenant_id = ? AND topology_id = ?
-                ORDER BY hlc_ts DESC LIMIT 50
-                """,
+                "SELECT repl_id,source_region,entity_key,hlc_ts,payload_sha256,created_at FROM supervideodownloader_replication_events_f36 WHERE tenant_id=? AND topology_id=? ORDER BY hlc_ts DESC,source_region DESC,repl_id LIMIT 50",
                 (tenant_id, topology_id),
             ).fetchall()
         doc = self._row_to_topology(row)
-        doc["replication_events"] = [dict(e) for e in events]
+        doc["replication_events"] = (
+            [dict(e) for e in events] if doc["status"] == "local_plan" else []
+        )
         return doc
 
     def create_topology(
         self,
         *,
-        tenant_id: str,
-        actor_id: str,
-        home_region: str,
-        replica_regions: list[str],
-        conflict_strategy: str = "lww_hlc",
-        rpo_seconds: int = 5,
-        idempotency_key: str | None = None,
-    ) -> tuple[int, dict[str, Any]]:
+        tenant_id,
+        actor_id,
+        home_region,
+        replica_regions,
+        conflict_strategy="lww_hlc",
+        rpo_seconds=5,
+        idempotency_key=None,
+    ):
         self.db.enforce_guards(tenant_id)
-        home = home_region.strip().lower()
-        replicas = sorted({r.strip().lower() for r in replica_regions if r.strip()})
-        if not home or not replicas:
-            raise DomainValidationError(
-                "home_region and non-empty replica_regions are required."
-            )
-        if conflict_strategy not in VALID_STRATEGIES:
-            raise DomainValidationError(
-                f"conflict_strategy must be one of {sorted(VALID_STRATEGIES)}."
-            )
-        if rpo_seconds < 1 or rpo_seconds > 3600:
-            raise DomainValidationError("rpo_seconds must be between 1 and 3600.")
-
-        payload_fp = {
-            "home_region": home,
-            "replica_regions": replicas,
-            "conflict_strategy": conflict_strategy,
-            "rpo_seconds": rpo_seconds,
-        }
-        cached = self.db.check_idempotency(
-            tenant_id=tenant_id,
-            feature_code=FEATURE_CODE,
-            idempotency_key=idempotency_key,
-            request_payload=payload_fp,
+        home = region(home_region)
+        if not isinstance(replica_regions, list) or not 1 <= len(replica_regions) <= 16:
+            raise DomainValidationError("One to sixteen replicas are required.")
+        replicas = sorted(region(r) for r in replica_regions)
+        if home in replicas or len(set(replicas)) != len(replicas):
+            raise DomainValidationError("Region labels must be distinct.")
+        if (
+            not isinstance(conflict_strategy, str)
+            or conflict_strategy not in VALID_STRATEGIES
+        ):
+            raise DomainValidationError("Invalid conflict strategy.")
+        if type(rpo_seconds) is not int or not 1 <= rpo_seconds <= 3600:
+            raise DomainValidationError("Invalid RPO target.")
+        fp = dict(
+            actor_id=actor_id,
+            home_region=home,
+            replica_regions=replicas,
+            conflict_strategy=conflict_strategy,
+            rpo_seconds=rpo_seconds,
         )
-        if cached is not None:
-            return cached
-
-        topology_id = f"top_{secrets.token_hex(10)}"
+        ident = "top_" + secrets.token_hex(10)
         now = utc_now_iso()
-        try:
-            with self.db.connect() as conn:
+        with self.db.transaction() as conn:
+            cached = self.db.check_idempotency(
+                tenant_id=tenant_id,
+                feature_code=FEATURE_CODE,
+                idempotency_key=idempotency_key,
+                request_payload=fp,
+                connection=conn,
+            )
+            if cached:
+                row = self._find(conn, tenant_id, cached[1]["topology_id"], actor_id)
+                if row["status"] != "local_plan":
+                    raise DomainValidationError("Unverified topology.")
+                return cached
+            try:
                 conn.execute(
-                    """
-                    INSERT INTO supervideodownloader_region_topology_f36 (
-                        topology_id, tenant_id, actor_id, home_region,
-                        replica_regions_json, conflict_strategy, rpo_seconds,
-                        status, version, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)
-                    """,
+                    "INSERT INTO supervideodownloader_region_topology_f36 (topology_id,tenant_id,actor_id,home_region,replica_regions_json,conflict_strategy,rpo_seconds,status,version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'local_plan',1,?,?)",
                     (
-                        topology_id,
+                        ident,
                         tenant_id,
                         actor_id,
                         home,
@@ -146,96 +176,113 @@ class GeoReplicationService:
                         now,
                     ),
                 )
-        except Exception as exc:
-            if "UNIQUE constraint failed" in str(exc):
+            except sqlite3.IntegrityError as exc:
                 raise DomainValidationError(
-                    f"home_region '{home}' already configured for tenant '{tenant_id}'.",
-                    code="DUPLICATE_TOPOLOGY",
+                    "Region already configured.", code="DUPLICATE_TOPOLOGY"
                 ) from exc
-            raise
-
-        self.db.append_usage_ledger(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            operation="create_topology",
-            resource_id=topology_id,
-            units=float(len(replicas)),
-        )
-        event = self.db.emit_cloudevent(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            event_type=CLOUDEVENT_TYPE,
-            subject=topology_id,
-            data={"action": "topology.created", "home_region": home},
-        )
-        doc = self.get_topology(tenant_id, topology_id)
-        doc["cloudevent"] = event
-        self.db.save_idempotency(
-            tenant_id=tenant_id,
-            feature_code=FEATURE_CODE,
-            idempotency_key=idempotency_key,
-            request_payload=payload_fp,
-            status_code=201,
-            response_payload=doc,
-        )
-        return 201, doc
+            self.db.append_usage_ledger(
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=FEATURE_CODE,
+                operation="create_topology",
+                resource_id=ident,
+                units=float(len(replicas)),
+                connection=conn,
+            )
+            out = self.db.emit_cloudevent(
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=FEATURE_CODE,
+                event_type=CLOUDEVENT_TYPE,
+                subject=ident,
+                data={"action": "topology.local_plan_created"},
+                connection=conn,
+            )
+            doc = self._row_to_topology(self._find(conn, tenant_id, ident, actor_id))
+            doc["replication_events"] = []
+            doc["cloudevent"] = out
+            self.db.save_idempotency(
+                tenant_id=tenant_id,
+                feature_code=FEATURE_CODE,
+                idempotency_key=idempotency_key,
+                request_payload=fp,
+                status_code=201,
+                response_payload=doc,
+                connection=conn,
+            )
+            return 201, doc
 
     def replicate_event(
         self,
         *,
-        tenant_id: str,
-        actor_id: str,
-        topology_id: str,
-        source_region: str,
-        entity_key: str,
-        hlc_ts: int,
-        payload: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Accept replication event only if it wins LWW-HLC against existing events for entity_key."""
+        tenant_id,
+        actor_id,
+        topology_id,
+        source_region,
+        entity_key,
+        hlc_ts,
+        payload,
+    ):
+        """Accept an explicitly supplied local event; never contact a region."""
         self.db.enforce_guards(tenant_id)
-        topo = self.get_topology(tenant_id, topology_id)
-        allowed_regions = {topo["home_region"], *topo["replica_regions"]}
-        src = source_region.strip().lower()
-        if src not in allowed_regions:
-            raise DomainValidationError(
-                f"source_region '{src}' is not part of topology '{topology_id}'."
-            )
-        if hlc_ts < 0:
-            raise DomainValidationError("hlc_ts must be non-negative.")
+        src = region(source_region)
+        if not isinstance(entity_key, str) or not ENTITY.fullmatch(entity_key):
+            raise DomainValidationError("Invalid entity key.")
+        if type(hlc_ts) is not int or not 0 <= hlc_ts <= 2**63 - 1:
+            raise DomainValidationError("Invalid HLC timestamp.")
+        raw = payload_text(payload)
+        digest = sha256_hex(raw.encode())
+        with self.db.transaction() as conn:
+            topo = self._find(conn, tenant_id, topology_id, actor_id)
+            if topo["status"] != "local_plan" or src not in {
+                topo["home_region"],
+                *json.loads(topo["replica_regions_json"]),
+            }:
+                raise DomainValidationError("Unverified topology or unknown region.")
 
-        with self.db.connect() as conn:
+            def receipt(row):
+                return {
+                    "repl_id": row["repl_id"],
+                    "topology_id": topology_id,
+                    "entity_key": entity_key,
+                    "hlc_ts": hlc_ts,
+                    "payload_sha256": digest,
+                    "regional_replication_verified": False,
+                }
+
+            same = conn.execute(
+                "SELECT * FROM supervideodownloader_replication_events_f36 WHERE tenant_id=? AND topology_id=? AND entity_key=? AND source_region=? AND hlc_ts=? LIMIT 2",
+                (tenant_id, topology_id, entity_key, src, hlc_ts),
+            ).fetchall()
+            if same:
+                if (
+                    len(same) != 1
+                    or same[0]["payload_sha256"] != digest
+                    or same[0]["payload_json"] != raw
+                ):
+                    raise DomainValidationError("Conflicting event identity.")
+                return receipt(same[0])
+            home = topo["home_region"]
+            priority = topo["conflict_strategy"] == "home_wins"
             latest = conn.execute(
-                """
-                SELECT MAX(hlc_ts) AS max_hlc
-                FROM supervideodownloader_replication_events_f36
-                WHERE tenant_id = ? AND topology_id = ? AND entity_key = ?
-                """,
-                (tenant_id, topology_id, entity_key),
+                "SELECT * FROM supervideodownloader_replication_events_f36 WHERE tenant_id=? AND topology_id=? AND entity_key=? ORDER BY CASE WHEN ? AND source_region=? THEN 1 ELSE 0 END DESC,hlc_ts DESC,source_region DESC LIMIT 1",
+                (tenant_id, topology_id, entity_key, priority, home),
             ).fetchone()
-            max_hlc = (
-                int(latest["max_hlc"])
-                if latest and latest["max_hlc"] is not None
-                else -1
-            )
-            if hlc_ts < max_hlc:
-                raise DomainValidationError(
-                    f"Stale HLC timestamp {hlc_ts} < current {max_hlc} rejected by LWW-HLC.",
-                    code="STALE_HLC_REJECTED",
-                )
-            repl_id = f"rep_{secrets.token_hex(10)}"
-            payload_str = canonical_json(payload)
-            digest = sha256_hex(payload_str.encode("utf-8"))
+            if latest:
+
+                def rank(r, t):
+                    return (int(priority and r == home), t, r)
+
+                if rank(src, hlc_ts) < rank(latest["source_region"], latest["hlc_ts"]):
+                    raise DomainValidationError(
+                        "Local event loses conflict resolution.",
+                        code="STALE_HLC_REJECTED",
+                    )
+            ident = "rep_" + secrets.token_hex(10)
             conn.execute(
-                """
-                INSERT INTO supervideodownloader_replication_events_f36 (
-                    repl_id, topology_id, tenant_id, actor_id, source_region,
-                    entity_key, hlc_ts, payload_sha256, payload_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+                "INSERT INTO supervideodownloader_replication_events_f36 (repl_id,topology_id,tenant_id,actor_id,source_region,entity_key,hlc_ts,payload_sha256,payload_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
-                    repl_id,
+                    ident,
                     topology_id,
                     tenant_id,
                     actor_id,
@@ -243,66 +290,78 @@ class GeoReplicationService:
                     entity_key,
                     hlc_ts,
                     digest,
-                    payload_str,
+                    raw,
                     utc_now_iso(),
                 ),
             )
-        self.db.append_usage_ledger(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            operation="replicate_event",
-            resource_id=repl_id,
-            units=1.0,
-        )
+            self.db.append_usage_ledger(
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=FEATURE_CODE,
+                operation="replicate_event",
+                resource_id=ident,
+                units=1.0,
+                connection=conn,
+            )
+            self.db.emit_cloudevent(
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=FEATURE_CODE,
+                event_type=CLOUDEVENT_TYPE,
+                subject=ident,
+                data={"action": "local_event.recorded", "topology_id": topology_id},
+                connection=conn,
+            )
+            return receipt({"repl_id": ident})
+
+    def routing_review(self, *, tenant_id, actor_id, topology_id):
+        """Return home affinity as advisory metadata, never a live route."""
+        self.db.enforce_guards(tenant_id)
+        with self.db.use_connection() as conn:
+            conn.execute("BEGIN")
+            row = self._find(conn, tenant_id, topology_id, actor_id)
+            doc = self._row_to_topology(row)
+            count = conn.execute(
+                "SELECT count(*) FROM supervideodownloader_replication_events_f36 WHERE tenant_id=? AND topology_id=?",
+                (tenant_id, topology_id),
+            ).fetchone()[0]
         return {
-            "repl_id": repl_id,
             "topology_id": topology_id,
-            "entity_key": entity_key,
-            "hlc_ts": hlc_ts,
-            "payload_sha256": digest,
+            "status": doc["status"],
+            "preferred_home_region": doc["home_region"]
+            if doc["status"] == "local_plan"
+            else None,
+            "local_events": count if doc["status"] == "local_plan" else None,
+            "routing_authoritative": False,
+            "regional_replication_verified": False,
+            "rpo_verified": False,
         }
 
-    def delete_topology(
-        self,
-        *,
-        tenant_id: str,
-        actor_id: str,
-        topology_id: str,
-        expected_version: int,
-    ) -> dict[str, Any]:
+    def delete_topology(self, *, tenant_id, actor_id, topology_id, expected_version):
         self.db.enforce_guards(tenant_id)
-        with self.db.connect() as conn:
-            row = conn.execute(
-                """
-                SELECT version FROM supervideodownloader_region_topology_f36
-                WHERE tenant_id = ? AND topology_id = ?
-                """,
-                (tenant_id, topology_id),
-            ).fetchone()
-            if row is None:
-                raise ResourceNotFoundError(
-                    f"Topology '{topology_id}' not found for tenant '{tenant_id}'."
-                )
-            cur_ver = int(row["version"])
-            if cur_ver != expected_version:
+        with self.db.transaction() as conn:
+            row = self._find(conn, tenant_id, topology_id, actor_id)
+            if row["version"] != expected_version:
                 raise OptimisticLockError(
-                    f"Topology version mismatch: expected {expected_version}, got {cur_ver}.",
-                    current_version=cur_ver,
+                    "Topology version mismatch.", current_version=row["version"]
+                )
+            if conn.execute(
+                "SELECT 1 FROM supervideodownloader_replication_events_f36 WHERE tenant_id=? AND topology_id=? LIMIT 1",
+                (tenant_id, topology_id),
+            ).fetchone():
+                raise DomainValidationError(
+                    "Topology with local journal cannot be deleted."
                 )
             conn.execute(
-                """
-                DELETE FROM supervideodownloader_region_topology_f36
-                WHERE tenant_id = ? AND topology_id = ?
-                """,
+                "DELETE FROM supervideodownloader_region_topology_f36 WHERE tenant_id=? AND topology_id=?",
                 (tenant_id, topology_id),
             )
-        self.db.append_usage_ledger(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            operation="delete_topology",
-            resource_id=topology_id,
-            units=1.0,
-        )
+            self.db.append_usage_ledger(
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                feature_code=FEATURE_CODE,
+                operation="delete_topology",
+                resource_id=topology_id,
+                connection=conn,
+            )
         return {"deleted": True, "topology_id": topology_id}
