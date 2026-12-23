@@ -29,6 +29,7 @@ def create_application(
     f09_rebac: bool = False,
     f22_collab: bool = False,
     f05_rpc: bool = False,
+    f23_analytics: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -132,4 +133,14 @@ def create_application(
                 "The F05 RPC API requires a build containing the F05 feature."
             ) from error
         configure_f05(app, database)
+    if f23_analytics:
+        try:
+            from core.prod_batch13.f23_runtime import configure_f23
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch13.f23_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F23 analytics API requires a build containing the F23 feature."
+            ) from error
+        configure_f23(app, database)
     return app

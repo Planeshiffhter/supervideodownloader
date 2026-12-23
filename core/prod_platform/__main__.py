@@ -53,6 +53,11 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--f05-rpc", action="store_true", help="Mount operator F05 JSON-RPC status API"
     )
+    serve.add_argument(
+        "--f23-analytics",
+        action="store_true",
+        help="Mount admin-only F23 analytics overview",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -78,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
                 f09_rebac=args.f09_rebac,
                 f22_collab=args.f22_collab,
                 f05_rpc=args.f05_rpc,
+                f23_analytics=args.f23_analytics,
             )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)
