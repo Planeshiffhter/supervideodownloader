@@ -39,6 +39,7 @@ def create_application(
     f30_preview: bool = False,
     f31_integrity: bool = False,
     f32_preview: bool = False,
+    f33_i18n: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -242,4 +243,14 @@ def create_application(
                 "The F32 preview API requires a build containing the F32 feature."
             ) from error
         configure_f32(app, database)
+    if f33_i18n:
+        try:
+            from core.prod_batch15.f33_runtime import configure_f33
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch15.f33_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F33 locale API requires a build containing the F33 feature."
+            ) from error
+        configure_f33(app, database)
     return app
