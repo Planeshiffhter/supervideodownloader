@@ -260,7 +260,7 @@ def test_optimistic_lock_conflict_and_status_enforcement(tmp_path: Path) -> None
         )
 
 
-def test_cross_tenant_isolation_and_cascading_delete(tmp_path: Path) -> None:
+def test_cross_tenant_isolation_and_held_record_retention(tmp_path: Path) -> None:
     db, svc = _make_service(tmp_path)
     _, scanner_a = svc.create_scanner(
         tenant_id="tenant-a",
@@ -300,21 +300,29 @@ def test_cross_tenant_isolation_and_cascading_delete(tmp_path: Path) -> None:
             tenant_id="tenant-b", actor_id="actor-b", scanner_id=scanner_id
         )
 
-    deleted = svc.delete_scanner(
-        tenant_id="tenant-a", actor_id="actor-a", scanner_id=scanner_id
+    with pytest.raises(DomainValidationError, match="retention"):
+        svc.delete_scanner(
+            tenant_id="tenant-a", actor_id="actor-a", scanner_id=scanner_id
+        )
+    assert (
+        svc.get_scanner(tenant_id="tenant-a", scanner_id=scanner_id)["id"] == scanner_id
     )
-    assert deleted["deleted"] is True
-    assert deleted["deleted_records"] == 1
-
-    with pytest.raises(ResourceNotFoundError):
-        svc.get_scanner(tenant_id="tenant-a", scanner_id=scanner_id)
-
     with db.connect() as conn:
         remaining = conn.execute(
             f"SELECT COUNT(*) AS cnt FROM {RECORDS_TABLE} WHERE scanner_id = ?",
             (scanner_id,),
         ).fetchone()
-    assert remaining["cnt"] == 0
+    assert remaining["cnt"] == 1
+
+    _, empty = svc.create_scanner(
+        tenant_id="tenant-a", actor_id="actor-a", scanner_name="empty"
+    )
+    assert (
+        svc.delete_scanner(
+            tenant_id="tenant-a", actor_id="actor-a", scanner_id=empty["id"]
+        )["deleted_records"]
+        == 0
+    )
 
 
 def test_rate_limiter_and_circuit_breaker_guards(tmp_path: Path) -> None:
