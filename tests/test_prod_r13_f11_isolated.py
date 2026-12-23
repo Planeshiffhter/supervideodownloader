@@ -325,3 +325,125 @@ async def test_usage_runtime_mount_validates_secrets_and_closes_auth(
         assert result["billing_authoritative"] is False
         assert not closed
     assert closed == [True]
+
+
+def test_workflow_counts_require_matching_durable_poll_receipts(tmp_path):
+    import json
+    from core.prod_batch9.repositories import Batch9SqliteDatabase
+    from core.prod_batch10.repositories import Batch10SqliteDatabase
+
+    path = tmp_path / "receipts.db"
+    secret = {"signing_secret": "s" * 32, "encryption_key": "e" * 32}
+    Batch9SqliteDatabase(path, **secret)
+    Batch10SqliteDatabase(path, **secret)
+    db = Batch11SqliteDatabase(path)
+    svc = TelemetryMeteringService(db, signing_secret=secret["signing_secret"])
+    event_types = [
+        "com.aether.r13.multi_stream_http_3_quic_accelerator.v1",
+        "com.aether.r13.resumable_blake3_weight_dataset_fetcher.v1",
+        "com.aether.r13.malware_hash_quarantine_scanner.v1",
+    ]
+    now = "2026-12-20T12:00:00Z"
+    with closing(db.connect()) as conn, conn:
+
+        def fixture(tenant, suffix, event_type, receipt=True, bad=False):
+            bridge = "bridge-" + suffix
+            run = "run-" + suffix
+            event = "event-" + suffix
+            source = "source-" + suffix
+            payload = dict(
+                action="workflow.queued",
+                source_event_id=source,
+                source_type=event_type,
+                bridge_id=bridge,
+                release_status="held",
+            )
+            conn.execute(
+                """INSERT INTO supervideodownloader_cloudevents_outbox_f13
+                   (id,tenant_id,actor_id,workflow_name,trigger_event_type,target_endpoint,
+                    audit_checksum,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)""",
+                (
+                    bridge,
+                    tenant,
+                    "fixture",
+                    "fixture",
+                    event_type,
+                    "https://example.com/unused",
+                    "fixture",
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                """INSERT INTO svd_b11_cloudevents_outbox
+                   (id,tenant_id,event_type,source,subject,event_time,data_json,signature_hmac,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (
+                    event,
+                    tenant,
+                    "com.aether.r13.r03_cloudevents_durable_workflow_bridge.v1",
+                    "fixture",
+                    bridge,
+                    now,
+                    json.dumps(payload),
+                    "fixture",
+                    now,
+                ),
+            )
+            conn.execute(
+                """INSERT INTO svd_b11_f13_workflow_runs
+                   (id,bridge_id,tenant_id,event_id,event_type,run_status,envelope_hmac,output_json,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (
+                    run,
+                    bridge,
+                    tenant,
+                    event,
+                    event_type,
+                    "local_acknowledged",
+                    "fixture",
+                    json.dumps({"source_event_id": source}),
+                    now,
+                ),
+            )
+            if receipt:
+                conn.execute(
+                    """INSERT INTO svd_b11_idempotency_keys
+                       (tenant_id,scope,idempotency_key,request_hash,response_json,status_code,created_at)
+                       VALUES (?,?,?,?,?,?,?)""",
+                    (
+                        tenant,
+                        "f13.lifecycle_poll:" + bridge,
+                        source,
+                        "fixture",
+                        "invalid json"
+                        if bad
+                        else json.dumps({"run_id": run, "status": "queued"}),
+                        200,
+                        now,
+                    ),
+                )
+
+        for i, event_type in enumerate(event_types):
+            fixture("tenant", str(i), event_type)
+        fixture("tenant", "unbound", event_types[1], receipt=False)
+        fixture("tenant", "corrupt", event_types[2], bad=True)
+        fixture("other", "foreign", event_types[0])
+        before = conn.execute("SELECT count(*) FROM svd_b11_usage_ledger").fetchone()[0]
+    query = {"start_date": "2026-12-20", "end_date": "2026-12-21"}
+    report = svc.transfer_usage_snapshot("tenant", **query)
+    assert sorted(r["event_type"] for r in report["workflow_runs"]) == sorted(
+        event_types
+    )
+    assert all(
+        r["runs"] == 1 and r["run_status"] == "local_acknowledged"
+        for r in report["workflow_runs"]
+    )
+    assert report == svc.transfer_usage_snapshot("tenant", **query)
+    assert len(svc.transfer_usage_snapshot("other", **query)["workflow_runs"]) == 1
+    assert not report["billing_authoritative"]
+    with closing(db.connect()) as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM svd_b11_usage_ledger").fetchone()[0]
+            == before
+        )

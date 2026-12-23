@@ -551,6 +551,8 @@ class TelemetryMeteringService:
         operations and unit kinds independently from one consistent snapshot.
         F01 verified held bytes measure artifact size, not network or billable bytes.
         No cross-feature sum: a later scan can count the same content again.
+        Workflow counts require the durable poll receipt and matching held
+        envelope, not arbitrary source IDs in caller-reported run output.
         """
         if not isinstance(tenant_id, str) or not tenant_id.strip():
             raise DomainValidationError("Tenant required.")
@@ -583,14 +585,34 @@ class TelemetryMeteringService:
                 ).fetchall()
                 usage.extend({"feature_id": feature, **dict(row)} for row in rows)
             workflow = conn.execute(
-                """SELECT event_type, run_status, count(*) AS runs
-                   FROM svd_b11_f13_workflow_runs WHERE tenant_id=?
-                   AND event_type IN (?, ?) AND created_at>=? AND created_at<?
-                   AND CASE WHEN json_valid(output_json)
-                       THEN json_type(output_json, '$.source_event_id') END = 'text'
-                   GROUP BY event_type, run_status ORDER BY event_type, run_status""",
+                """SELECT r.event_type, r.run_status, count(*) AS runs
+                   FROM svd_b11_f13_workflow_runs r
+                   JOIN svd_b11_idempotency_keys k
+                     ON k.tenant_id=r.tenant_id
+                    AND k.scope='f13.lifecycle_poll:' || r.bridge_id
+                    AND k.idempotency_key=CASE WHEN json_valid(r.output_json)
+                        THEN json_extract(r.output_json, '$.source_event_id') END
+                   JOIN svd_b11_cloudevents_outbox e
+                     ON e.id=r.event_id AND e.tenant_id=r.tenant_id
+                    AND e.signature_hmac=r.envelope_hmac
+                   WHERE r.tenant_id=?
+                     AND r.event_type IN (?, ?, ?)
+                     AND r.created_at>=? AND r.created_at<?
+                     AND k.status_code=200
+                     AND CASE WHEN json_valid(k.response_json)
+                         THEN json_extract(k.response_json, '$.run_id')=r.id
+                          AND json_extract(k.response_json, '$.status')='queued' END
+                     AND e.event_type='com.aether.r13.r03_cloudevents_durable_workflow_bridge.v1'
+                     AND CASE WHEN json_valid(e.data_json)
+                         THEN json_extract(e.data_json, '$.action')='workflow.queued'
+                          AND json_extract(e.data_json, '$.source_event_id')=k.idempotency_key
+                          AND json_extract(e.data_json, '$.source_type')=r.event_type
+                          AND json_extract(e.data_json, '$.bridge_id')=r.bridge_id
+                          AND json_extract(e.data_json, '$.release_status')='held' END
+                   GROUP BY r.event_type, r.run_status ORDER BY r.event_type, r.run_status""",
                 (
                     tenant_id,
+                    "com.aether.r13.multi_stream_http_3_quic_accelerator.v1",
                     "com.aether.r13.resumable_blake3_weight_dataset_fetcher.v1",
                     "com.aether.r13.malware_hash_quarantine_scanner.v1",
                     start_date,
