@@ -169,3 +169,16 @@ def test_requesting_uninstalled_f19_is_not_a_health_only_fallback(
     assert "requires a build containing the F19 feature" in result.err
     assert result.out == ""
     assert not database.exists()
+
+
+def test_requesting_uninstalled_f09_is_not_a_health_only_fallback(
+    tmp_path, monkeypatch, capsys
+):
+    from core.prod_platform.__main__ import main
+
+    monkeypatch.setitem(sys.modules, "core.prod_batch10.f09_runtime", None)
+    database = tmp_path / "uninstalled-f09.db"
+    assert main(["serve", "--database", str(database), "--f09-rebac"]) == 1
+    result = capsys.readouterr()
+    assert "requires a build containing the F09 feature" in result.err
+    assert not database.exists()

@@ -11,7 +11,7 @@ import sqlite3
 import time
 from collections import deque
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -263,6 +263,14 @@ class Batch10SqliteDatabase:
         with self.connect() as conn:
             conn.executescript(sql)
 
+    @contextmanager
+    def _use_connection(self, connection: sqlite3.Connection | None):
+        if connection is None:
+            with closing(self.connect()) as conn, conn:
+                yield conn
+        else:
+            yield connection
+
     def check_idempotency(
         self,
         *,
@@ -270,11 +278,12 @@ class Batch10SqliteDatabase:
         scope: str,
         idempotency_key: str | None,
         request_payload: Any,
+        connection: sqlite3.Connection | None = None,
     ) -> tuple[int, dict[str, Any]] | None:
         if not idempotency_key:
             return None
         req_hash = sha256_hex(canonical_json(request_payload).encode("utf-8"))
-        with self.connect() as conn:
+        with self._use_connection(connection) as conn:
             row = conn.execute(
                 """
                 SELECT request_hash, status_code, response_json
@@ -301,11 +310,12 @@ class Batch10SqliteDatabase:
         request_payload: Any,
         status_code: int,
         response_payload: dict[str, Any],
+        connection: sqlite3.Connection | None = None,
     ) -> None:
         if not idempotency_key:
             return
         req_hash = sha256_hex(canonical_json(request_payload).encode("utf-8"))
-        with self.connect() as conn:
+        with self._use_connection(connection) as conn:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO svd_b10_idempotency_keys

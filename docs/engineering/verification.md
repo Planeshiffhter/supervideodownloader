@@ -481,3 +481,21 @@ Run `python -m scripts.ci.smoke_f08_local_retention` in a composed F01/F02/F08
 build. The smoke uses harmless configured blocked-hash fixtures and never
 contacts the external origins. Production quarantine policy, scanner engine
 coverage, access-control and deployment acceptance remain separate work.
+
+### F09 local relationship administration
+
+In a composed F09 build, use `serve --f09-rebac`. The shared listener
+mounts `/api/v2/supervideodownloader/r22-authzed-rebac-tenant-isolation/policies`.
+An admin or owner with an explicit API key can create a fail-closed policy
+(JSON namespace and Idempotency-Key), or grant/revoke an exact local user
+relationship with POST `/{policy_id}/relationships` and body object_ref,
+relation, subject_ref, expected_version, active. Mutations serialize policy
+revision and commit with replay, audit event and usage; a stale mutation
+must be reconciled against the current revision rather than blindly retried.
+A viewer can GET `/{policy_id}/self-check` with object_ref, relation, and
+min_revision. Subject is derived from the authenticated local actor;
+tenant and subject overrides are rejected. The returned decision describes
+a local relationship only, never an external Authzed ZedToken or resource
+release authorization. Actual Authzed and resource-enforcement integration
+are separate work. Run `python -m scripts.ci.smoke_f09_foundation` with F09
+present for isolated loopback grant/revoke, restart and credential tests.

@@ -58,3 +58,33 @@ def test_batch10_preserves_transaction_boundaries_after_reopen(tmp_path):
         write(conn)
     with closing(open_database().connect()) as observer:
         assert counts(observer) == (1, 1)
+
+
+def test_batch10_idempotency_participates_in_transaction(tmp_path):
+    db = Batch10SqliteDatabase(
+        tmp_path / "receipt.db", signing_secret="s" * 32, encryption_key="e" * 32
+    )
+    args = dict(
+        tenant_id="tenant",
+        scope="fixture",
+        idempotency_key="fixture",
+        request_payload={"id": "fixture"},
+    )
+    with pytest.raises(RuntimeError):
+        with closing(db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            db.save_idempotency(
+                **args,
+                status_code=201,
+                response_payload={"id": "result"},
+                connection=conn,
+            )
+            assert db.check_idempotency(**args, connection=conn) == (
+                201,
+                {"id": "result"},
+            )
+            assert db.check_idempotency(**args) is None
+            raise RuntimeError("rollback fixture")
+    assert db.check_idempotency(**args) is None
+    db.save_idempotency(**args, status_code=201, response_payload={"id": "result"})
+    assert db.check_idempotency(**args) == (201, {"id": "result"})
