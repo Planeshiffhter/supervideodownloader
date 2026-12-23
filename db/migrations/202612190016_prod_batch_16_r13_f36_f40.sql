@@ -83,6 +83,10 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_replication_events_f36 (
         ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_b16_f36_local_entity
+    ON supervideodownloader_replication_events_f36
+    (tenant_id, topology_id, entity_key, hlc_ts, source_region);
+
 -- ============================================================================
 -- R13-F37: Cross-Org Federated Sharing & Data Marketplace
 -- ============================================================================

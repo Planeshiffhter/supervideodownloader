@@ -42,6 +42,7 @@ def create_application(
     f33_i18n: bool = False,
     f34_pwa: bool = False,
     f35_review: bool = False,
+    f36_routing: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -275,4 +276,14 @@ def create_application(
                 "The F35 review API requires a build containing the F35 feature."
             ) from error
         configure_f35(app, database)
+    if f36_routing:
+        try:
+            from core.prod_batch16.f36_runtime import configure_f36
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch16.f36_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F36 routing API requires a build containing the F36 feature."
+            ) from error
+        configure_f36(app, database)
     return app
