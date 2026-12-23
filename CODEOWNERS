@@ -1,0 +1,10 @@
+# Protected engineering, CI, security, and governance paths
+/.github/workflows/ @Planeshiffhter
+/.github/pull_request_template.md @Planeshiffhter
+/scripts/ci/ @Planeshiffhter
+/ci/ @Planeshiffhter
+/docs/engineering/ @Planeshiffhter
+/app/services/prod_auth_guard.py @Planeshiffhter
+/AGENTS.md @Planeshiffhter
+/CONTRIBUTING.md @Planeshiffhter
+/CODEOWNERS @Planeshiffhter
