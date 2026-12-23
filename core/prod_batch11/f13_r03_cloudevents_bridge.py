@@ -30,7 +30,13 @@ F13_EVENT_TYPE = "com.aether.r13.r03_cloudevents_durable_workflow_bridge.v1"
 F13_FEATURE_CODE = "R13-F13"
 F13_SOURCE = "urn:aether:svd:b11:r13-f13"
 _ALLOWED_STATUSES = frozenset({"active", "paused", "disabled"})
+F01_TYPE = "com.aether.r13.multi_stream_http_3_quic_accelerator.v1"
 _LIFECYCLE_SOURCES = {
+    F01_TYPE: (
+        "svd_b9_cloudevents_outbox",
+        "/supervideodownloader/r13-f01/multi-stream-http-3-quic-accelerator",
+        frozenset({"artifact_verified_held"}),
+    ),
     "com.aether.r13.resumable_blake3_weight_dataset_fetcher.v1": (
         "svd_b9_cloudevents_outbox",
         "/aether/batch9/r13-f02/resumable-blake3-fetcher",
@@ -764,7 +770,13 @@ class CloudEventsWorkflowBridgeService:
                     data = json.loads(row["data_json"])
                 except (ValueError, TypeError) as error:
                     raise DomainValidationError("Invalid lifecycle event.") from error
-                action = data.get("action") if isinstance(data, dict) else None
+                if not isinstance(data, dict):
+                    raise DomainValidationError("Invalid lifecycle payload.")
+                action = data.get("action")
+                # Historical F01 rows predate action tags. Their state alone is
+                # not a verified held artifact receipt, so consume as ignored.
+                if event_type == F01_TYPE and "action" not in data:
+                    action = "legacy_state_only"
                 if not isinstance(action, str):
                     raise DomainValidationError("Invalid lifecycle action.")
                 # Only the allowlisted action and source event ID cross the bridge.
@@ -774,6 +786,13 @@ class CloudEventsWorkflowBridgeService:
                     "source_type": event_type,
                 }
                 if action in actions:
+                    if event_type == F01_TYPE and (
+                        data.get("status") != "completed"
+                        or data.get("release_status") != "held"
+                    ):
+                        raise DomainValidationError(
+                            "Invalid held F01 lifecycle receipt."
+                        )
                     run_id = f"run_{secrets.token_hex(12)}"
                     event = self._shared.emit_cloudevent(
                         connection=conn,

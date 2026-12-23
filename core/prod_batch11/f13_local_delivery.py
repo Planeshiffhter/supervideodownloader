@@ -20,6 +20,7 @@ from pathlib import Path
 
 from app.services.prod_auth_guard import AuthConfigurationError, load_validated_secrets
 from core.prod_batch11.f13_r03_cloudevents_bridge import (
+    F01_TYPE,
     F13_EVENT_TYPE,
     F13_SOURCE,
 )
@@ -37,6 +38,7 @@ LEASE_SECONDS = 30
 MAX_RECEIPT_BYTES = 1024
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _ACTIONS = {
+    F01_TYPE: {"artifact_verified_held"},
     "com.aether.r13.resumable_blake3_weight_dataset_fetcher.v1": {
         "artifact_verified",
         "artifact_identity_backfilled",

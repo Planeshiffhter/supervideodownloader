@@ -642,3 +642,77 @@ def test_lifecycle_poller_durable_order_redaction_and_rollback(service, db):
         )
     assert sum(result["queued"] for result in results) == 1
     assert len(restarted.list_runs(*args)) == 3
+
+
+def test_f01_poller_only_consumes_explicit_held_receipt(service, db):
+    from core.prod_batch9.repositories import Batch9SqliteDatabase
+
+    F01_TYPE = "com.aether.r13.multi_stream_http_3_quic_accelerator.v1"
+
+    source = Batch9SqliteDatabase(
+        db.db_path, signing_secret=SIGNING_SECRET, encryption_key="fixture"
+    )
+    bridge = service.create_bridge(
+        "tenant-a",
+        "actor",
+        workflow_name="held",
+        trigger_event_type=F01_TYPE,
+        target_endpoint="https://example.com/unused",
+        steps_dag=DEFAULT_DAG,
+    )
+
+    def emit(data, tenant="tenant-a"):
+        return source.emit_cloudevent(
+            event_type=F01_TYPE,
+            source="/supervideodownloader/r13-f01/multi-stream-http-3-quic-accelerator",
+            subject="private-artifact",
+            tenant_id=tenant,
+            actor_id="fixture",
+            data=data,
+        )
+
+    emit({"status": "completed"})  # Old/simulated completion cannot imply verification.
+    emit({"action": "transition_transfer", "status": "completed"})
+    good = {
+        "action": "artifact_verified_held",
+        "status": "completed",
+        "release_status": "held",
+    }
+    emit(good, tenant="tenant-b")
+    wanted = emit(good | {"private_metadata": "do-not-export"})
+    args = ("tenant-a", bridge["id"])
+    assert service.poll_lifecycle(*args, expected_version=1, limit=2) == {
+        "queued": 0,
+        "ignored": 2,
+    }
+    restarted = CloudEventsWorkflowBridgeService(db, signing_secret=SIGNING_SECRET)
+    assert restarted.poll_lifecycle(*args, expected_version=1) == {
+        "queued": 1,
+        "ignored": 0,
+    }
+    assert restarted.poll_lifecycle(*args, expected_version=1) == {
+        "queued": 0,
+        "ignored": 0,
+    }
+    run = restarted.list_runs(*args)[0]
+    with db.connect() as conn:
+        import json
+
+        assert (
+            json.loads(
+                conn.execute(
+                    "SELECT output_json FROM svd_b11_f13_workflow_runs WHERE id=?",
+                    (run["id"],),
+                ).fetchone()[0]
+            )["source_event_id"]
+            == wanted["id"]
+        )
+        envelope = conn.execute(
+            "SELECT data_json FROM svd_b11_cloudevents_outbox WHERE id=?",
+            (run["event_id"],),
+        ).fetchone()[0]
+        assert "do-not-export" not in envelope and "private-artifact" not in envelope
+    emit(good | {"release_status": "released"})
+    with pytest.raises(DomainValidationError, match="Invalid held F01"):
+        restarted.poll_lifecycle(*args, expected_version=1)
+    assert len(restarted.list_runs(*args)) == 1

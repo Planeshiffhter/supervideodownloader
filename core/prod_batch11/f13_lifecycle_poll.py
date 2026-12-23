@@ -1,4 +1,4 @@
-"""Poll one authorized local F02/F08 outbox into queued F13 workflow runs."""
+"""Poll one authorized local F01/F02/F08 outbox into queued F13 workflow runs."""
 
 import argparse
 import json
