@@ -590,3 +590,7 @@ A composed R13-F35 build can opt in with `--f35-review`. The explicit admin API 
 ### F36 local topology review
 
 With the F36 feature module present, `python -m core.prod_platform serve --database PATH --f36-routing` mounts an admin-only local topology plan and routing review. The review explicitly labels home affinity as advisory; it never routes requests or claims measured RPO, live replication, or failover. Explicit local fixture events use tenant/actor ownership, deterministic HLC/region ordering (or home priority), replay receipts, and atomic ledger/outbox writes. Legacy active labels are unverified. Run `python -m scripts.ci.smoke_f36_foundation` in the composed checkout. Geo-DNS, regional storage transport, actual recovery tests and measured global P95 remain release requirements.
+
+### F37 private marketplace review
+
+With the F37 module present, `python -m core.prod_platform serve --database PATH --f37-review` mounts explicit admin-only draft, proposed grant, owner review and retirement routes. Manifest digest and advisory price do not indicate verification, payment or publication. Proposals expire and retirement revokes them while retaining history; no credentials are returned, no external organization receives access, and legacy labels are unverified. Run `python -m scripts.ci.smoke_f37_foundation` with synthetic data in the composed checkout. Real approved artifact release, federation trust, license validation, entitlement enforcement, payment reconciliation and hosted acceptance remain open.

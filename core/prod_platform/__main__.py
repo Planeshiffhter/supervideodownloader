@@ -119,6 +119,11 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--f36-routing", action="store_true", help="Mount local topology routing review"
     )
+    serve.add_argument(
+        "--f37-review",
+        action="store_true",
+        help="Mount private marketplace draft review",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -158,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
                 f34_pwa=args.f34_pwa,
                 f35_review=args.f35_review,
                 f36_routing=args.f36_routing,
+                f37_review=args.f37_review,
             )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)
