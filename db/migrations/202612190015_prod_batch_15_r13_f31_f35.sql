@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_deployment_release_meta_f31 (
     air_gapped INTEGER NOT NULL DEFAULT 1,
     helm_values_yaml TEXT NOT NULL,
     attestation_hmac TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'staged',
+    status TEXT NOT NULL DEFAULT 'draft',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_installed_extensions_f32 (
     capabilities_json TEXT NOT NULL DEFAULT '[]',
     dependencies_json TEXT NOT NULL DEFAULT '[]',
     package_sha256 TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'enabled',
+    status TEXT NOT NULL DEFAULT 'review_required',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -112,6 +112,17 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_plugin_invocations_f32 (
     payload_sha256 TEXT NOT NULL,
     result_status TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    FOREIGN KEY (plugin_id)
+        REFERENCES supervideodownloader_installed_extensions_f32 (plugin_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS svd_b15_f32_manifest_reviews (
+    plugin_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    plugin_version INTEGER NOT NULL,
+    manifest_json TEXT NOT NULL,
     FOREIGN KEY (plugin_id)
         REFERENCES supervideodownloader_installed_extensions_f32 (plugin_id)
         ON DELETE CASCADE
@@ -150,7 +161,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_mobile_sync_cursors_f34 (
     push_endpoint_url TEXT NOT NULL,
     last_seq INTEGER NOT NULL DEFAULT 0,
     pending_ops_json TEXT NOT NULL DEFAULT '[]',
-    status TEXT NOT NULL DEFAULT 'synced',
+    status TEXT NOT NULL DEFAULT 'legacy_unverified',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -165,8 +176,19 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_pwa_push_alerts_f34 (
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     signature_hmac TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'dispatched',
+    status TEXT NOT NULL DEFAULT 'local_draft',
     created_at TEXT NOT NULL,
+    FOREIGN KEY (cursor_id)
+        REFERENCES supervideodownloader_mobile_sync_cursors_f34 (cursor_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS svd_b15_f34_local_preferences (
+    cursor_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    density TEXT NOT NULL CHECK (density IN ('comfortable','compact')),
+    sort_order TEXT NOT NULL CHECK (sort_order IN ('recent','name')),
     FOREIGN KEY (cursor_id)
         REFERENCES supervideodownloader_mobile_sync_cursors_f34 (cursor_id)
         ON DELETE CASCADE
@@ -187,7 +209,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_autonomous_agent_runs_f35 (
     cost_spent_usd REAL NOT NULL DEFAULT 0.0,
     plan_json TEXT NOT NULL DEFAULT '[]',
     state_sha256 TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'running',
+    status TEXT NOT NULL DEFAULT 'review_pending',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
