@@ -5,13 +5,35 @@ from collections.abc import Callable
 from functools import cached_property
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QCoreApplication, QEvent, QRect, QUrl, QTimer, Qt
-from PySide6.QtGui import QColor, QIcon, QDesktopServices, QKeySequence, QPainter, QShortcut
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, Qt, QTimer, QUrl
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QShortcut,
+)
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
-    MSFluentWindow, FluentIcon, NavigationItemPosition, MessageBox, Theme, InfoBar, InfoBarIcon, InfoBarPosition,
-    SearchLineEdit, IconWidget, SubtitleLabel, isDarkTheme, CheckBox, PrimaryPushButton,
-    PushButton, ToolTipFilter, TransparentToolButton, qconfig,
+    CheckBox,
+    FluentIcon,
+    IconWidget,
+    InfoBar,
+    InfoBarIcon,
+    InfoBarPosition,
+    MessageBox,
+    MSFluentWindow,
+    NavigationItemPosition,
+    PrimaryPushButton,
+    PushButton,
+    SearchLineEdit,
+    SubtitleLabel,
+    Theme,
+    ToolTipFilter,
+    TransparentToolButton,
+    isDarkTheme,
+    qconfig,
 )
 from qfluentwidgets.common import qrouter
 from qfluentwidgets.common.style_sheet import updateStyleSheet
@@ -20,12 +42,11 @@ from qfluentwidgets.components.dialog_box.mask_dialog_base import MaskDialogBase
 from app.config.cfg import CloseMode, cfg
 from app.config.constants import APP_NAME, FEEDBACK_URL
 from app.config.paths import APP_DATA_DIR
-from app.platform.desktop import raiseWindow, revealInFolder
-from app.services.task_draft import TaskDraft
 from app.i18n import toLocalizedError
 from app.models.task import TaskError, TaskOptions, TaskStatus
+from app.platform.desktop import raiseWindow, revealInFolder
 from app.services.port_listener import PortListener
-from app.signal_bus import signalBus
+from app.services.task_draft import TaskDraft
 from app.services.update_service import UpdateState
 from app.view.components.labels import IconBodyLabel
 from app.view.pages.task_page import TaskPage
@@ -36,16 +57,15 @@ if sys.platform == "darwin":
     from qframelesswindow.utils.mac_utils import getNSWindow
 
 if TYPE_CHECKING:
-    from qfluentwidgets import FluentIconBase
     from app.models.task import Task
     from app.services.browser_service import BrowserService, PairRequest
     from app.services.category_service import CategoryService
     from app.services.coroutine_runner import CoroutineRunner
+    from app.services.feature_service import FeatureService
     from app.services.plan import Plan
     from app.services.speed_meter import SpeedMeter
-    from app.services.feature_service import FeatureService
     from app.services.task_service import TaskService
-    from app.services.update_service import UpdateInfo, UpdateService
+    from app.services.update_service import UpdateService
     from app.view.dialogs.task_draft import TaskDraftDialog
 
 
@@ -153,6 +173,54 @@ class MainWindow(MSFluentWindow):
             selectable=False, onClick=lambda: self.addUrls([]), position=NavigationItemPosition.TOP,
         )
         self.navigationInterface.addItem(
+            routeKey="ProdBatch1ControlPanel", icon=FluentIcon.SPEED_HIGH, text=self.tr("Batch 1 Console"),
+            onClick=self.showProdBatch1, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch2ControlPanel", icon=FluentIcon.GLOBE, text=self.tr("Batch 2 Console"),
+            onClick=self.showProdBatch2, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch3ControlPanel", icon=FluentIcon.SHIELD, text=self.tr("Batch 3 Console"),
+            onClick=self.showProdBatch3, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch4ControlPanel", icon=FluentIcon.SPEED_HIGH, text=self.tr("Batch 4 Console"),
+            onClick=self.showProdBatch4, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch5ControlPanel", icon=FluentIcon.COMMAND_PROMPT, text=self.tr("Batch 5 Console"),
+            onClick=self.showProdBatch5, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch6ControlPanel", icon=FluentIcon.WIFI, text=self.tr("Batch 6 Console"),
+            onClick=self.showProdBatch6, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch7ControlPanel", icon=FluentIcon.ZIP_FOLDER, text=self.tr("Batch 7 Console"),
+            onClick=self.showProdBatch7, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch8ControlPanel", icon=FluentIcon.ROBOT, text=self.tr("Batch 8 Console"),
+            onClick=self.showProdBatch8, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch9ControlPanel", icon=FluentIcon.CLOUD_DOWNLOAD, text=self.tr("Batch 9 Console"),
+            onClick=self.showProdBatch9, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch10ControlPanel", icon=FluentIcon.GLOBE, text=self.tr("Batch 10 Console"),
+            onClick=self.showProdBatch10, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch11ControlPanel", icon=FluentIcon.DEVELOPER_TOOLS, text=self.tr("Batch 11 Console"),
+            onClick=self.showProdBatch11, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
+            routeKey="ProdBatch12ControlPanel", icon=FluentIcon.CERTIFICATE, text=self.tr("Batch 12 Console"),
+            onClick=self.showProdBatch12, position=NavigationItemPosition.TOP,
+        )
+        self.navigationInterface.addItem(
             routeKey="SettingPage", icon=FluentIcon.SETTING, text=self.tr("设置"),
             onClick=self.showSettings, position=NavigationItemPosition.BOTTOM,
         )
@@ -183,6 +251,70 @@ class MainWindow(MSFluentWindow):
             self._coroutineRunner, self._categoryService, self._taskService,
             self._updateService, parent=self,
         ))
+
+    def showProdBatch1(self) -> None:
+        from app.view.pages.prod_batch_1_panel import ProdBatch1ControlPanel
+        self._showPage("ProdBatch1ControlPanel", lambda: ProdBatch1ControlPanel(parent=self))
+
+    def showProdBatch2(self) -> None:
+        from app.view.pages.prod_batch_2_panel import ProdBatch2ControlPanel
+        self._showPage("ProdBatch2ControlPanel", lambda: ProdBatch2ControlPanel(parent=self))
+
+    def showProdBatch3(self) -> None:
+        from app.view.pages.prod_batch_3_panel import ProdBatch3ControlPanel
+        self._showPage("ProdBatch3ControlPanel", lambda: ProdBatch3ControlPanel(parent=self))
+
+    def showProdBatch4(self) -> None:
+        from app.view.pages.prod_batch_4_panel import ProdBatch4ControlPanel
+        self._showPage("ProdBatch4ControlPanel", lambda: ProdBatch4ControlPanel(parent=self))
+
+    def showProdBatch5(self) -> None:
+        from app.view.pages.prod_batch_5_panel import ProdBatch5ControlPanel
+        self._showPage("ProdBatch5ControlPanel", lambda: ProdBatch5ControlPanel(parent=self))
+
+    def showProdBatch6(self) -> None:
+        from app.view.pages.prod_batch_6_panel import ProdBatch6ControlPanel
+        self._showPage("ProdBatch6ControlPanel", lambda: ProdBatch6ControlPanel(parent=self))
+
+    def showProdBatch7(self) -> None:
+        from app.view.pages.prod_batch_7_panel import ProdBatch7ControlPanel
+        self._showPage("ProdBatch7ControlPanel", lambda: ProdBatch7ControlPanel(parent=self))
+
+    def showProdBatch8(self) -> None:
+        from app.view.pages.prod_batch_8_panel import ProdBatch8ControlPanel
+        self._showPage("ProdBatch8ControlPanel", lambda: ProdBatch8ControlPanel(parent=self))
+
+    def showProdBatch9(self) -> None:
+        from app.view.pages.prod_batch_9_panel import ProdBatch9ControlPanel
+        self._showPage("ProdBatch9ControlPanel", lambda: ProdBatch9ControlPanel(parent=self))
+
+    def showProdBatch10(self) -> None:
+        from app.view.pages.prod_batch_10_panel import ProdBatch10ControlPanel
+        self._showPage("ProdBatch10ControlPanel", lambda: ProdBatch10ControlPanel(parent=self))
+
+    def showProdBatch11(self) -> None:
+        from app.view.pages.prod_batch_11_panel import ProdBatch11ControlPanel
+        self._showPage("ProdBatch11ControlPanel", lambda: ProdBatch11ControlPanel(parent=self))
+
+    def showProdBatch12(self) -> None:
+        from app.view.pages.prod_batch_12_panel import ProdBatch12ControlPanel
+        self._showPage("ProdBatch12ControlPanel", lambda: ProdBatch12ControlPanel(parent=self))
+
+    def showProdBatch13(self) -> None:
+        from app.view.pages.prod_batch_13_panel import ProdBatch13ControlPanel
+        self._showPage("ProdBatch13ControlPanel", lambda: ProdBatch13ControlPanel(parent=self))
+
+    def showProdBatch14(self) -> None:
+        from app.view.pages.prod_batch_14_panel import ProdBatch14ControlPanel
+        self._showPage("ProdBatch14ControlPanel", lambda: ProdBatch14ControlPanel(parent=self))
+
+    def showProdBatch15(self) -> None:
+        from app.view.pages.prod_batch_15_panel import ProdBatch15ControlPanel
+        self._showPage("ProdBatch15ControlPanel", lambda: ProdBatch15ControlPanel(parent=self))
+
+    def showProdBatch16(self) -> None:
+        from app.view.pages.prod_batch_16_panel import ProdBatch16ControlPanel
+        self._showPage("ProdBatch16ControlPanel", lambda: ProdBatch16ControlPanel(parent=self))
 
     def systemTitleBarRect(self, size) -> QRect:
         return QRect(0, 10, 75, size.height())
@@ -739,11 +871,13 @@ if sys.platform == "darwin":
 
 if sys.platform == "win32":
     from qframelesswindow.windows.c_structures import WINDOWCOMPOSITIONATTRIB
+
     from app.platform.windows import isLessThanWin10, isWin10
 
     if isWin10():
         from ctypes import pointer
         from ctypes.wintypes import MSG
+
         from qframelesswindow import AcrylicWindow, FramelessWindow, WindowEffect
         from qframelesswindow.windows.c_structures import ACCENT_STATE
 
