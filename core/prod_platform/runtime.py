@@ -40,6 +40,7 @@ def create_application(
     f31_integrity: bool = False,
     f32_preview: bool = False,
     f33_i18n: bool = False,
+    f34_pwa: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -253,4 +254,14 @@ def create_application(
                 "The F33 locale API requires a build containing the F33 feature."
             ) from error
         configure_f33(app, database)
+    if f34_pwa:
+        try:
+            from core.prod_batch15.f34_runtime import configure_f34
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch15.f34_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F34 PWA API requires a build containing the F34 feature."
+            ) from error
+        configure_f34(app, database)
     return app
