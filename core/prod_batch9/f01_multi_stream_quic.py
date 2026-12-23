@@ -194,6 +194,7 @@ class MultiStreamQuicAcceleratorService:
                 actor_id=actor_id,
                 data={
                     "id": transfer_id,
+                    "action": "create_transfer",
                     "protocol": "http3_quic",
                     "status": "queued",
                     "segment_count": len(segments),
@@ -431,6 +432,16 @@ class MultiStreamQuicAcceleratorService:
                 actor_id=actor_id,
                 data={
                     "id": transfer_id,
+                    "action": (
+                        "artifact_verified_held"
+                        if verified_held_bytes is not None
+                        else "transition_transfer"
+                    ),
+                    **(
+                        {"release_status": "held"}
+                        if verified_held_bytes is not None
+                        else {}
+                    ),
                     "status": effective_status,
                     "protocol": protocol,
                     "degraded_fallback_used": bool(degraded_flag),
@@ -514,7 +525,7 @@ class MultiStreamQuicAcceleratorService:
                 subject=transfer_id,
                 tenant_id=tenant_id,
                 actor_id=actor_id,
-                data={"id": transfer_id, "deleted": True},
+                data={"id": transfer_id, "action": "delete_transfer", "deleted": True},
             )
         return {"deleted": True, "id": transfer_id}
 

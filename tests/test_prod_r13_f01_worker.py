@@ -1,6 +1,7 @@
 """Verify durable queue claims and completion using a controlled transport fixture."""
 
 import hashlib
+import json
 import os
 import sqlite3
 from contextlib import closing
@@ -531,6 +532,18 @@ def test_verified_bytes_commit_once_and_resume_after_failure(work, monkeypatch):
         assert [tuple(row) for row in conn.execute(sql)] == [
             (float(len(BYTES)), "bytes", 0.0)
         ]
+        events = [
+            json.loads(row[0])
+            for row in conn.execute(
+                "SELECT data_json FROM svd_b9_cloudevents_outbox WHERE tenant_id='owner'"
+            )
+        ]
+        verified = [
+            event for event in events if event.get("action") == "artifact_verified_held"
+        ]
+        assert len(verified) == 1
+        assert verified[0]["status"] == "completed"
+        assert verified[0]["release_status"] == "held"
     assert downloads == [URL]
 
 
@@ -550,6 +563,14 @@ def test_simulated_and_legacy_completions_never_invent_byte_metering(work):
         assert (
             conn.execute(
                 "SELECT count(*) FROM svd_b9_usage_ledger WHERE operation='verified_held_artifact'"
+            ).fetchone()[0]
+            == 0
+        )
+
+        assert (
+            conn.execute(
+                """SELECT count(*) FROM svd_b9_cloudevents_outbox
+               WHERE json_extract(data_json,'$.action')='artifact_verified_held'"""
             ).fetchone()[0]
             == 0
         )
