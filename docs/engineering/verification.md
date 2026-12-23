@@ -530,3 +530,7 @@ Run `python -m scripts.ci.smoke_f22_foundation` for two-client local
 edits, conflict/retry, presence, restart and revocation. This is LWW
 register collaboration, not a rich-text sequence CRDT, WebSocket
 presence broadcast or external collaboration provider integration.
+
+### F05 headless status listener
+
+A build containing R13-F05 can opt in with `python -m core.prod_platform serve --database PATH --f05-rpc`. A provisioned daemon with an enabled status policy accepts operator API-key JSON-RPC status requests at `/api/v2/supervideodownloader/headless-json-rpc-daemon-sdk/{daemon_id}/rpc`. Use a unique string request ID for each fresh status read; retrying the same ID returns the original receipt, while current paused/denied policy still blocks the call. The listener intentionally rejects unimplemented methods rather than claiming a transfer or command executed. Run `python -m scripts.ci.smoke_f05_foundation` in the composed build to check tenant isolation, replay, restart and credential revocation. Provisioning UI, async transfer commands, external SDK distribution and deployment acceptance remain open.

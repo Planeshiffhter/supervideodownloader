@@ -28,6 +28,7 @@ def create_application(
     f19_review: bool = False,
     f09_rebac: bool = False,
     f22_collab: bool = False,
+    f05_rpc: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -121,4 +122,14 @@ def create_application(
                 "The F22 collaboration API requires a build containing the F22 feature."
             ) from error
         configure_f22(app, database)
+    if f05_rpc:
+        try:
+            from core.prod_batch9.f05_runtime import configure_f05
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch9.f05_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F05 RPC API requires a build containing the F05 feature."
+            ) from error
+        configure_f05(app, database)
     return app
