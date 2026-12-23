@@ -572,3 +572,18 @@ def test_import_queue_attestation_rejects_changed_item(env):
             items=[{"url": "https://example.com/a"}],
             idempotency_key="once",
         )
+
+
+def test_replay_must_match_actor_and_existing_onboarding(env):
+    _, svc, _, _ = env
+    fields = dict(
+        workspace_name="Fixture", template_slug="starter", idempotency_key="actor-bound"
+    )
+    row = svc.create_onboarding("tenant-a", "actor-1", **fields)
+    with pytest.raises(DomainValidationError, match="different request payload"):
+        svc.create_onboarding("tenant-a", "actor-2", **fields)
+    svc.delete_onboarding(
+        "tenant-a", "actor-1", row["id"], expected_version=row["version"]
+    )
+    with pytest.raises(ResourceNotFoundError):
+        svc.create_onboarding("tenant-a", "actor-1", **fields)

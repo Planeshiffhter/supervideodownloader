@@ -211,6 +211,7 @@ class OnboardingImporterService:
         normalized_dag, topo_order = _normalize_steps_dag(steps_dag)
 
         req_payload = {
+            "actor_id": aid,
             "workspace_name": ws_name,
             "template_slug": slug,
             "steps_dag": normalized_dag,
@@ -225,6 +226,11 @@ class OnboardingImporterService:
                 payload=req_payload,
             )
             if hit is not None:
+                if not conn.execute(
+                    "SELECT 1 FROM supervideodownloader_onboarding_progress_f19 WHERE tenant_id=? AND id=?",
+                    (tid, hit.response["id"]),
+                ).fetchone():
+                    raise ResourceNotFoundError("Onboarding no longer exists.")
                 return hit.response
 
             onboarding_id = f"onb_{secrets.token_hex(12)}"
@@ -326,16 +332,25 @@ class OnboardingImporterService:
             self._circuit_breaker.record_success(tid)
             return result
 
-    def list_onboardings(self, tenant_id: str) -> list[dict[str, Any]]:
+    def list_onboardings(
+        self, tenant_id: str, *, limit: int = -1, offset: int = 0
+    ) -> list[dict[str, Any]]:
         tid = self._guard(tenant_id)
+        if (
+            type(limit) is not int
+            or not (limit == -1 or 1 <= limit <= 100)
+            or type(offset) is not int
+            or offset < 0
+        ):
+            raise DomainValidationError("Invalid onboarding page.")
         with closing(self._db.connect()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT * FROM supervideodownloader_onboarding_progress_f19
                 WHERE tenant_id = ?
-                ORDER BY created_at DESC, id DESC
+                ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
                 """,
-                (tid,),
+                (tid, limit, offset),
             ).fetchall()
         return [self._row_to_onboarding(row) for row in rows]
 
@@ -642,6 +657,7 @@ class OnboardingImporterService:
         normalized_items = normalize_items(items)
 
         req_payload = {
+            "actor_id": aid,
             "onboarding_id": oid,
             "source_format": source_format,
             "source_url": safe_source_url,
@@ -893,9 +909,21 @@ class OnboardingImporterService:
             return self._read_import_items(conn, tid, job_id)
 
     def list_import_jobs(
-        self, tenant_id: str, onboarding_id: str | None = None
+        self,
+        tenant_id: str,
+        onboarding_id: str | None = None,
+        *,
+        limit: int = -1,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         tid = self._guard(tenant_id)
+        if (
+            type(limit) is not int
+            or not (limit == -1 or 1 <= limit <= 100)
+            or type(offset) is not int
+            or offset < 0
+        ):
+            raise DomainValidationError("Invalid import page.")
         with closing(self._db.connect()) as conn, conn:
             if onboarding_id is not None:
                 oid = _require_non_empty(onboarding_id, "onboarding_id")
@@ -904,9 +932,9 @@ class OnboardingImporterService:
                     SELECT j.*, (SELECT count(*) FROM svd_b12_f19_import_items i WHERE i.job_id=j.id AND i.tenant_id=j.tenant_id) AS persisted_count
                     FROM svd_b12_f19_import_jobs j
                     WHERE tenant_id = ? AND onboarding_id = ?
-                    ORDER BY created_at DESC, id DESC
+                    ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
                     """,
-                    (tid, oid),
+                    (tid, oid, limit, offset),
                 ).fetchall()
             else:
                 rows = conn.execute(
@@ -914,9 +942,9 @@ class OnboardingImporterService:
                     SELECT j.*, (SELECT count(*) FROM svd_b12_f19_import_items i WHERE i.job_id=j.id AND i.tenant_id=j.tenant_id) AS persisted_count
                     FROM svd_b12_f19_import_jobs j
                     WHERE tenant_id = ?
-                    ORDER BY created_at DESC, id DESC
+                    ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
                     """,
-                    (tid,),
+                    (tid, limit, offset),
                 ).fetchall()
         return [self._row_to_import_job(row) for row in rows]
 
