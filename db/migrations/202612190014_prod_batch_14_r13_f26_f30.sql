@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_email_domains_f26 (
     dkim_selector TEXT NOT NULL DEFAULT 'svd2026',
     mta_sts_mode TEXT NOT NULL DEFAULT 'enforce',
     reply_webhook_secret_sha256 TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'verified',
+    status TEXT NOT NULL DEFAULT 'pending_verification',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_comms_delivery_log_f26 (
     body_sha256 TEXT NOT NULL,
     dkim_signature_hmac TEXT NOT NULL,
     thread_id TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'enqueued',
+    status TEXT NOT NULL DEFAULT 'draft_metadata',
     created_at TEXT NOT NULL,
     FOREIGN KEY (domain_id)
         REFERENCES supervideodownloader_email_domains_f26 (domain_id)
