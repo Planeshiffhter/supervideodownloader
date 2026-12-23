@@ -252,3 +252,21 @@ CREATE TABLE IF NOT EXISTS svd_b10_f10_dlp_events (
 
 CREATE INDEX IF NOT EXISTS idx_svd_b10_f10_events_router
     ON svd_b10_f10_dlp_events (tenant_id, router_id, created_at);
+
+-- F08: retain verdicts until an explicit audited retention workflow exists.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_b10_f08_record_tenant
+    ON svd_b10_f08_quarantine_records(record_id, tenant_id);
+CREATE TRIGGER IF NOT EXISTS svd_b10_f08_protect_held_record
+    BEFORE DELETE ON svd_b10_f08_quarantine_records
+    BEGIN SELECT RAISE(ABORT, 'Held scan records require retention workflow'); END;
+CREATE TABLE IF NOT EXISTS svd_b10_f08_retained_objects (
+    record_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    artifact_sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL CHECK(size_bytes > 0 AND size_bytes <= 536870912),
+    destination_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending', 'stored')),
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(record_id, tenant_id)
+        REFERENCES svd_b10_f08_quarantine_records(record_id, tenant_id)
+);

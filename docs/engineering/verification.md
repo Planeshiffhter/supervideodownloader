@@ -442,3 +442,25 @@ The smoke confirms import does not start a job; an explicit separate operator
 queue request supplies independently trusted fixture size and digest.
 No remote download is implied. Actual interactive browser onboarding and
 review/approval workflow completion remain separate acceptance work.
+
+### F08 private quarantine retention
+
+The Batch 10 migration preserves existing scan rows, prevents cascading
+deletion of held verdicts, and adds a tenant-bound retention receipt. The
+local POSIX operator command is:
+
+`python -m core.prod_batch10.f08_local_retention --database DB --tenant TENANT --record RECORD --source-dir HELD_DIR --quarantine-dir PRIVATE_DIR`
+
+Both directories must be separate and owner-only. Only a bound quarantined
+transfer verdict can retain bytes; the held file must match its exact scan
+receipt. The copy is fsynced, verified and never overwrites an existing
+unrelated file. A completed pending copy can recover after an event-write
+failure without rescanning or rebilling. An incomplete or unrelated file
+requires explicit local operator reconciliation. The original remains held;
+this is separate durable quarantine retention, not destructive movement,
+malware execution, release authorization or a comprehensive antivirus engine.
+
+Run `python -m scripts.ci.smoke_f08_local_retention` in a composed F01/F02/F08
+build. The smoke uses harmless configured blocked-hash fixtures and never
+contacts the external origins. Production quarantine policy, scanner engine
+coverage, access-control and deployment acceptance remain separate work.

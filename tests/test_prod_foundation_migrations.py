@@ -177,3 +177,50 @@ def test_batch12_review_and_billing_upgrade(
             "INSERT INTO svd_b12_f20_billing_periods VALUES ('e','a','2026-12',0,10,2,0,0)"
         )
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_f08_upgrade_preserves_held_verdicts_and_tenant_bound_retention(
+    tmp_path, monkeypatch
+):
+    import shutil
+
+    legacy = tmp_path / "legacy"
+    shutil.copytree(migrations.MIGRATIONS_DIR, legacy)
+    batch = legacy / "202612190010_prod_batch_10_r13_f06_f10.sql"
+    batch.write_text(batch.read_text().split("-- F08: retain verdicts")[0])
+    current = migrations.MIGRATIONS_DIR
+    monkeypatch.setattr(migrations, "MIGRATIONS_DIR", legacy)
+    path = tmp_path / "hold.db"
+    apply_all_migrations(path)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute(
+            "INSERT INTO supervideodownloader_core_f08_state_f08(id,tenant_id,scanner_name,audit_checksum,created_at,updated_at) VALUES ('s','a','fixture','c','now','now')"
+        )
+        conn.execute(
+            "INSERT INTO svd_b10_f08_quarantine_records(record_id,scanner_id,tenant_id,artifact_name,artifact_sha256,verdict,quarantined,receipt_hmac,created_at) VALUES ('r','s','a','fixture','d','quarantined',1,'c','now')"
+        )
+    monkeypatch.setattr(migrations, "MIGRATIONS_DIR", current)
+    assert apply_all_migrations(path)["migration_count"] == 17
+    assert apply_all_migrations(path)["migration_count"] == 17
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys=ON")
+        assert conn.execute(
+            "SELECT count(*) FROM svd_b10_f08_quarantine_records"
+        ).fetchone() == (1,)
+        with pytest.raises(sqlite3.IntegrityError, match="retention workflow"):
+            conn.execute(
+                "DELETE FROM supervideodownloader_core_f08_state_f08 WHERE id='s'"
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="retention workflow"):
+            conn.execute(
+                "DELETE FROM svd_b10_f08_quarantine_records WHERE record_id='r'"
+            )
+        assert conn.execute(
+            "SELECT count(*) FROM svd_b10_f08_retained_objects"
+        ).fetchone() == (0,)
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            conn.execute(
+                "INSERT INTO svd_b10_f08_retained_objects VALUES ('r','b','d',1,'dir','pending','now')"
+            )
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
