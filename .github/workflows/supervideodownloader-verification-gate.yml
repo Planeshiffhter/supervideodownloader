@@ -1,0 +1,134 @@
+name: SuperVideoDownloader Verification Gate
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: svd-verification-gate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  policy:
+    name: SuperVideoDownloader Policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Run PR Evidence Validator Unit Tests
+        run: node --test scripts/ci/verify-pr-evidence.test.mjs
+
+      - name: Validate PR Evidence and Diff
+        if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf '%s' "$PR_BODY" > /tmp/pr-body.md
+          git diff "${BASE_SHA}...${HEAD_SHA}" > /tmp/pr.diff
+          node scripts/ci/verify-pr-evidence.mjs --pr-body /tmp/pr-body.md --diff /tmp/pr.diff
+
+  verification_gate:
+    name: SuperVideoDownloader Verification Gate
+    needs: [policy]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      QT_QPA_PLATFORM: offscreen
+      SVD_SIGNING_SECRET: ci-verification-gate-signing-secret-32-bytes-min
+      SVD_ENCRYPTION_KEY: ci-verification-gate-encrypt-key-32-bytes-min
+    steps:
+      - name: Fail if Policy Job Did Not Succeed
+        if: needs.policy.result != 'success'
+        run: |
+          echo "SuperVideoDownloader Policy job result was '${{ needs.policy.result }}'."
+          exit 1
+
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@681c641aba71e4a1c380be3ab5e12ad51f415867 # v6.6.1
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1-mesa-dev libzstd1
+
+      - name: Sync Frozen Python Dependencies
+        run: |
+          uv python install 3.13
+          uv sync --locked
+
+      - name: Install Ruff Formatter/Linter
+        run: uv tool install ruff==0.11.12
+
+      - name: Ruff Format Check (All Production Batches + Platform + Auth)
+        run: >
+          ruff format --check
+          scripts/ci/run_pytest_json.py
+          app/services/prod_auth_guard.py
+          app/view/pages/prod_batch_*_panel.py
+          core/prod_batch*
+          core/prod_platform
+          tests/test_prod_*.py
+
+      - name: Ruff Lint Check (All Production Batches + Platform + Main Window)
+        run: >
+          ruff check
+          scripts/ci/run_pytest_json.py
+          app/services/prod_auth_guard.py
+          app/view/pages/prod_batch_*_panel.py
+          app/view/windows/main_window.py
+          core/prod_batch*
+          core/prod_platform
+          tests/test_prod_*.py
+
+      - name: Run Full Production Verification Test Suite with JSON Report
+        run: |
+          uv run --no-sync python scripts/ci/run_pytest_json.py \
+            --report /tmp/pytest-report.json \
+            -- tests/test_prod_*.py
+
+      - name: Validate JSON Test Report via Evidence Gate
+        run: node scripts/ci/verify-pr-evidence.mjs --test-report /tmp/pytest-report.json
