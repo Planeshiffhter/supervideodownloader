@@ -331,8 +331,17 @@ migrations before mounting tenant-authenticated read-only usage reporting.
 Query
 `/api/v2/supervideodownloader/r07-telemetry-error-usage-metering-hook/transfer-usage`
 with explicit UTC `start_date` and exclusive `end_date` (maximum 31 days).
-Reports summarize persisted source ledgers and queued workflow receipts;
-they are not billing authority, and no new charge is created by reading.
+Reports summarize persisted source ledgers and F01/F02/F08 lifecycle
+workflow receipts. Workflow counts require the matching durable F13
+poll receipt and held outbox envelope, not a caller-reported dispatch
+or a historical simulated completion. Current run statuses are grouped
+separately; the report is neither a signature audit nor billing authority,
+and no new charge is created by reading.
+With the updated F01, F13 and F11 installed, run
+`python -m scripts.ci.smoke_f01_f13_f11_usage` to verify the actual
+listener reports queued, local pending and acknowledged workflow receipts,
+tenant isolation, restart and revocation. It uses a controlled local
+transport fixture, no external workflow or origin.
 A requested but missing feature fails startup instead of exposing health only.
 
 With F01, F02, F11 and F14 installed together, run
