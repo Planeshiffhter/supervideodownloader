@@ -184,3 +184,30 @@ async def test_authenticated_queue_and_replay(tmp_path, monkeypatch):
         with closing(SqliteAuthRepository(db_path)) as auth:
             auth.revoke_api_key(key_id)
         assert (await client.get(ONBOARDINGS, headers=h)).status == 401
+
+
+async def test_console_static_assets_are_inert_and_no_store(tmp_path, monkeypatch):
+    from core.prod_batch12.f19_review_console import WORKSPACE
+
+    monkeypatch.setenv("SVD_SIGNING_SECRET", "s" * 32)
+    monkeypatch.setenv("SVD_ENCRYPTION_KEY", "e" * 32)
+    db_path = tmp_path / "console.db"
+    apply_all_migrations(db_path)
+    app = web.Application()
+    f19_runtime.configure_f19(app, db_path)
+    async with TestClient(TestServer(app)) as client:
+        res = await client.get(WORKSPACE)
+        assert res.status == 200
+        assert res.headers["Cache-Control"] == "no-store"
+        assert "frame-ancestors 'none'" in res.headers["Content-Security-Policy"]
+        html = await res.text()
+        assert 'type="password"' in html and "No downloads start here" in html
+        assert 'src="' + WORKSPACE + '/console.js"' in html
+        res = await client.get(WORKSPACE + "/console.js")
+        assert res.status == 200 and res.content_type == "application/javascript"
+        script = await res.text()
+        assert 'credentials:"omit"' in script and ".textContent = value" in script
+        assert "innerHTML" not in script and "localStorage" not in script
+        assert (await client.get(WORKSPACE + "/style.css")).status == 200
+        assert (await client.post(WORKSPACE)).status == 405
+        assert (await client.get(ONBOARDINGS)).status == 401

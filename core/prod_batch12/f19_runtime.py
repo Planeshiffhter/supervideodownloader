@@ -14,6 +14,7 @@ from core.prod_batch12.f19_onboarding_importer_templates import (
     OnboardingImporterService,
 )
 from core.prod_batch12.f19_review_routes import mount_f19_review_routes
+from core.prod_batch12.f19_review_console import mount_f19_review_console
 from core.prod_batch12.repositories import Batch12SqliteDatabase
 
 
@@ -37,6 +38,7 @@ def configure_f19(app: web.Application, database: Path) -> None:
             mount_f19_review_routes(
                 application, ProdAuthGuard(repository, secrets), service
             )
+            mount_f19_review_console(application)
         except BaseException:
             repository.close()
             raise
