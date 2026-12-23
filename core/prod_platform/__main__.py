@@ -81,6 +81,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Mount admin F28 workspace context reads",
     )
+    serve.add_argument(
+        "--f29-preview",
+        action="store_true",
+        help="Mount the F29 stock-voice local preview",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -112,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
                 f26_review=args.f26_review,
                 f27_audit=args.f27_audit,
                 f28_context=args.f28_context,
+                f29_preview=args.f29_preview,
             )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)
