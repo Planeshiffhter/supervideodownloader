@@ -34,6 +34,7 @@ def create_application(
     f25_flags: bool = False,
     f26_review: bool = False,
     f27_audit: bool = False,
+    f28_context: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -187,4 +188,14 @@ def create_application(
                 "The F27 audit API requires a build containing the F27 feature."
             ) from error
         configure_f27(app, database)
+    if f28_context:
+        try:
+            from core.prod_batch14.f28_runtime import configure_f28
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch14.f28_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F28 context API requires a build containing the F28 feature."
+            ) from error
+        configure_f28(app, database)
     return app
