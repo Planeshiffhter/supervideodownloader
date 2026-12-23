@@ -751,3 +751,144 @@ def test_known_transfer_digests_are_held_before_scan(tmp_path):
     assert svc.index_document(
         "other", "operator", other["id"], external_doc_id=first.upper(), **fields
     )["id"]
+
+
+def test_retention_identity_and_nested_provenance_never_enter_search(tmp_path):
+    from contextlib import closing
+    from core.prod_batch10.repositories import Batch10SqliteDatabase
+
+    svc, db, _ = _make_service(tmp_path)
+    checkpoint = svc.create_checkpoint("tenant", "operator", index_name="workspace")
+    args = ("tenant", "operator", checkpoint["id"])
+    fields = dict(title="fixture", body_text="fixture text", embedding=[1, 0, 0, 0])
+    # Legacy stored scanner record alias was not a transfer ID.
+    legacy = svc.index_document(
+        *args,
+        external_doc_id="archive/legacy-scan-record",
+        **fields,
+        idempotency_key="old",
+    )
+    Batch10SqliteDatabase(
+        db.db_path, signing_secret=SIGNING_SECRET, encryption_key="fixture"
+    )
+    with closing(db.connect()) as conn, conn:
+        conn.execute("""INSERT INTO supervideodownloader_core_f08_state_f08
+          (id,tenant_id,scanner_name,audit_checksum,created_at,updated_at)
+          VALUES ('scanner','tenant','fixture','fixture','2026-12-22','2026-12-22')""")
+        conn.execute("""INSERT INTO svd_b10_f08_quarantine_records
+          (record_id,scanner_id,tenant_id,artifact_name,artifact_sha256,verdict,receipt_hmac,created_at)
+          VALUES ('legacy-scan-record','scanner','tenant','old-name','fixture-hash',
+                  'clean','fixture','2026-12-22')""")
+    for changes in (
+        {"external_doc_id": "qr_" + "a" * 24 + ".held"},
+        {"external_doc_id": "retained/.qr_" + "a" * 24 + ".pending"},
+        {"external_doc_id": "private/f01_tx_" + "b" * 16 + ".bin"},
+        {"external_doc_id": "archive/old-name"},
+        {"external_doc_id": "legacy-scan-record"},
+        {
+            "external_doc_id": "nested",
+            "metadata": {"details": [{"retention_record_id": "fixture"}]},
+        },
+    ):
+        with pytest.raises(DomainValidationError) as held:
+            svc.index_document(*args, **fields, **changes)
+        assert held.value.code == "ARTIFACT_HELD"
+    with pytest.raises(DomainValidationError):
+        svc.index_document(
+            *args,
+            external_doc_id="archive/legacy-scan-record",
+            **fields,
+            idempotency_key="old",
+        )
+    result = svc.hybrid_search(
+        *args, query_text="fixture", query_embedding=[1, 0, 0, 0]
+    )
+    assert result["total_candidates"] == 0 and result["results"] == []
+    other = svc.create_checkpoint("other", "operator", index_name="workspace")
+    assert (
+        svc.index_document(
+            "other",
+            "operator",
+            other["id"],
+            external_doc_id="archive/legacy-scan-record",
+            **fields,
+        )["id"]
+        != legacy["id"]
+    )
+
+
+def test_checkpoint_mutation_audit_rolls_back_and_replay_is_actor_bound(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from concurrent.futures import ThreadPoolExecutor
+
+    svc, db, _ = _make_service(tmp_path)
+    create = dict(index_name="workspace", idempotency_key="create")
+    with closing(db.connect()) as conn, conn:
+        conn.execute("""CREATE TRIGGER fail_checkpoint_event BEFORE INSERT ON svd_b11_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT,'fixture outage'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.create_checkpoint("tenant", "actor", **create)
+    assert svc.list_checkpoints("tenant") == []
+    with closing(db.connect()) as conn, conn:
+        conn.execute("DROP TRIGGER fail_checkpoint_event")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one, two = list(
+            pool.map(
+                lambda _: svc.create_checkpoint("tenant", "actor", **create), range(2)
+            )
+        )
+    assert one == two
+    with pytest.raises(DomainValidationError):
+        svc.create_checkpoint("tenant", "another", **create)
+    with closing(db.connect()) as conn, conn:
+        conn.execute("""CREATE TRIGGER fail_checkpoint_event BEFORE INSERT ON svd_b11_cloudevents_outbox
+            BEGIN SELECT RAISE(ABORT,'fixture outage'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.update_checkpoint(
+            "tenant", "actor", one["id"], expected_version=1, rrf_k=50
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        svc.delete_checkpoint("tenant", "actor", one["id"], expected_version=1)
+    assert svc.get_checkpoint("tenant", one["id"]) == one
+    with closing(db.connect()) as conn, conn:
+        conn.execute("DROP TRIGGER fail_checkpoint_event")
+    svc.delete_checkpoint("tenant", "actor", one["id"], expected_version=1)
+    with pytest.raises(ResourceNotFoundError):
+        svc.create_checkpoint("tenant", "actor", **create)
+
+
+def test_extreme_finite_vectors_have_finite_scores_and_bad_legacy_vectors_are_hidden(
+    tmp_path,
+):
+    from contextlib import closing
+
+    svc, db, _ = _make_service(tmp_path)
+    chk = svc.create_checkpoint("tenant", "actor", index_name="vectors")
+    args = ("tenant", "actor", chk["id"])
+    doc = svc.index_document(
+        *args,
+        external_doc_id="extreme",
+        title="fixture",
+        body_text="fixture",
+        embedding=[1e308, -1e308, 1e-308, 0],
+    )
+    broken = svc.index_document(
+        *args,
+        external_doc_id="broken",
+        title="fixture",
+        body_text="fixture",
+        embedding=[1, 0, 0, 0],
+    )
+    with closing(db.connect()) as conn, conn:
+        conn.execute(
+            "UPDATE svd_b11_f14_search_documents SET embedding_json='[1]' WHERE id=?",
+            (broken["id"],),
+        )
+    result = svc.hybrid_search(
+        *args, query_text="fixture", query_embedding=[1e308, -1e308, 1e-308, 0]
+    )
+    assert result["total_candidates"] == 1
+    assert result["results"][0]["id"] == doc["id"] and result["results"][0][
+        "vector_score"
+    ] == pytest.approx(1)

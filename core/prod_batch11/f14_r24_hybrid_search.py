@@ -75,7 +75,12 @@ def _validate_embedding(
     for idx, item in enumerate(embedding):
         if isinstance(item, bool) or not isinstance(item, (int, float)):
             raise DomainValidationError(f"{field_name}[{idx}] must be a finite number")
-        fval = float(item)
+        try:
+            fval = float(item)
+        except OverflowError as error:
+            raise DomainValidationError(
+                f"{field_name}[{idx}] must be finite"
+            ) from error
         if not math.isfinite(fval):
             raise DomainValidationError(
                 f"{field_name}[{idx}] must be finite (no NaN/Inf)"
@@ -87,6 +92,9 @@ def _validate_embedding(
 _PRIVATE_FETCH_ID = re.compile(r"f02_[0-9a-f]{24}(?:\.part)?", re.IGNORECASE)
 _PRIVATE_TRANSFER_ID = re.compile(
     r"(?:f01_tx_[0-9a-f]{16}(?:\.bin)?|\.f01_tx_[0-9a-f]{16}\.pending)", re.IGNORECASE
+)
+_PRIVATE_QUARANTINE_ID = re.compile(
+    r"(?:qr_[0-9a-f]{24}(?:\.held)?|\.qr_[0-9a-f]{24}\.pending)", re.IGNORECASE
 )
 _SHA256_ID = re.compile(r"[0-9a-f]{64}", re.IGNORECASE)
 _ARTIFACT_KEYS = frozenset(
@@ -101,8 +109,37 @@ _ARTIFACT_KEYS = frozenset(
         "private_artifact",
         "release_status",
         "quarantined",
+        "scan_record_id",
+        "quarantine_record_id",
+        "retention_record_id",
+        "retained_artifact",
+        "retained_bytes",
+        "retention_state",
     }
 )
+
+
+def _private_metadata(metadata: dict[str, Any]) -> bool:
+    # Structured provenance stays private even inside nested metadata. Bound
+    # traversal for legacy rows or unusually large caller-provided objects.
+    pending = [metadata]
+    visited = 0
+    while pending:
+        value = pending.pop()
+        visited += 1
+        if visited > 4096:
+            return True
+        if isinstance(value, dict):
+            if (
+                _ARTIFACT_KEYS.intersection(value)
+                or value.get("source_kind", "workspace") != "workspace"
+                or value.get("source_feature") in ("R13-F01", "R13-F02", "R13-F08")
+            ):
+                return True
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return False
 
 
 def _held_artifact(
@@ -110,20 +147,20 @@ def _held_artifact(
 ) -> bool:
     """Fail closed for known or explicitly declared transfer-origin documents.
 
-    No release authority exists yet. Workspace documents are a separate input
-    class; callers must not disguise private transfer content as workspace text.
+    The reserved private artifact identities and stored scan/retention records
+    are not workspace inputs. This is not general content recognition.
     """
-    if (
-        _PRIVATE_FETCH_ID.fullmatch(external_id)
-        or _PRIVATE_TRANSFER_ID.fullmatch(external_id)
-        or _ARTIFACT_KEYS.intersection(metadata)
-        or metadata.get("source_kind", "workspace") != "workspace"
-        or metadata.get("source_feature") in ("R13-F01", "R13-F02", "R13-F08")
-    ):
+    parts = [part for part in re.split(r"[/\\]", external_id) if part]
+    basename = parts[-1] if parts else external_id
+    if any(
+        pattern.fullmatch(part)
+        for part in parts
+        for pattern in (_PRIVATE_FETCH_ID, _PRIVATE_TRANSFER_ID, _PRIVATE_QUARANTINE_ID)
+    ) or _private_metadata(metadata):
         return True
-    # Before any scan, a known F01/F02 digest is already held. Query only
-    # fixed, tenant-scoped catalog tables; standalone builds may lack them.
-    digest = external_id.lower() if _SHA256_ID.fullmatch(external_id) else None
+    # Before or after scanning, known digests remain held. Standalone builds
+    # may omit a source catalog, but reserved IDs are rejected unconditionally.
+    digest = basename.lower() if _SHA256_ID.fullmatch(basename) else None
     if digest is not None:
         for table, field in (
             ("supervideodownloader_core_f01_state_f01", "$.artifact_sha256"),
@@ -142,20 +179,41 @@ def _held_artifact(
                 ).fetchone()
             ):
                 return True
-    # Scanner receipts, including clean receipts, never confer release authority.
-    if conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='svd_b10_f08_quarantine_records'"
-    ).fetchone():
-        return (
-            conn.execute(
-                """SELECT 1 FROM svd_b10_f08_quarantine_records
-               WHERE tenant_id=? AND (artifact_name=? OR artifact_sha256=?
-               OR (? IS NOT NULL AND lower(artifact_sha256)=?)) LIMIT 1""",
-                (tenant, external_id, external_id, digest, digest),
-            ).fetchone()
-            is not None
-        )
-
+    if (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='svd_b10_f08_quarantine_records'"
+        ).fetchone()
+        and conn.execute(
+            """SELECT 1 FROM svd_b10_f08_quarantine_records
+           WHERE tenant_id=? AND (record_id IN (?,?) OR artifact_name IN (?,?)
+           OR artifact_sha256 IN (?,?) OR (? IS NOT NULL AND lower(artifact_sha256)=?))
+           LIMIT 1""",
+            (
+                tenant,
+                external_id,
+                basename,
+                external_id,
+                basename,
+                external_id,
+                basename,
+                digest,
+                digest,
+            ),
+        ).fetchone()
+    ):
+        return True
+    if (
+        digest is not None
+        and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='svd_b10_f08_retained_objects'"
+        ).fetchone()
+        and conn.execute(
+            """SELECT 1 FROM svd_b10_f08_retained_objects
+           WHERE tenant_id=? AND lower(artifact_sha256)=? LIMIT 1""",
+            (tenant, digest),
+        ).fetchone()
+    ):
+        return True
     return False
 
 
@@ -164,16 +222,17 @@ def _tokenize(text: str) -> list[str]:
 
 
 def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
-    dot = 0.0
-    norm_a_sq = 0.0
-    norm_b_sq = 0.0
-    for a, b in zip(vec_a, vec_b, strict=True):
-        dot += a * b
-        norm_a_sq += a * a
-        norm_b_sq += b * b
-    if norm_a_sq == 0.0 or norm_b_sq == 0.0:
+    # Scale first to keep finite extreme inputs from overflowing dot/norm.
+    scale_a = max(abs(v) for v in vec_a)
+    scale_b = max(abs(v) for v in vec_b)
+    if not scale_a or not scale_b:
         return 0.0
-    return dot / (math.sqrt(norm_a_sq) * math.sqrt(norm_b_sq))
+    a = [v / scale_a for v in vec_a]
+    b = [v / scale_b for v in vec_b]
+    score = math.fsum(x * y for x, y in zip(a, b, strict=True)) / (
+        math.sqrt(math.fsum(x * x for x in a)) * math.sqrt(math.fsum(y * y for y in b))
+    )
+    return max(-1.0, min(1.0, score))
 
 
 class HybridSearchAdapterService:
@@ -278,48 +337,60 @@ class HybridSearchAdapterService:
         )
 
         req_payload = {
+            "actor_id": clean_actor,
             "index_name": clean_index,
             "rrf_k": valid_rrf_k,
             "vector_dims": valid_dims,
         }
-        hit = self._shared.check_idempotency(
-            tenant_id=clean_tenant,
-            scope="f14.create_checkpoint",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-        )
-        if hit is not None:
-            self._circuit_breaker.record_success(clean_tenant)
-            return hit.response
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            hit = self._shared.check_idempotency(
+                connection=conn,
+                tenant_id=clean_tenant,
+                scope="f14.create_checkpoint",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+            )
+            if hit is not None:
+                if (
+                    conn.execute(
+                        """SELECT 1 FROM supervideodownloader_search_sync_checkpoints_f14
+                       WHERE id=? AND tenant_id=?""",
+                        (hit.response["id"], clean_tenant),
+                    ).fetchone()
+                    is None
+                ):
+                    raise ResourceNotFoundError("Checkpoint no longer exists.")
+                self._circuit_breaker.record_success(clean_tenant)
+                return hit.response
 
-        checkpoint_id = f"chk_f14_{secrets.token_hex(12)}"
-        now = utc_now_iso()
-        version = 1
-        synced_doc_count = 0
-        status = "active"
-        token = self._checkpoint_token(
-            tenant_id=clean_tenant,
-            checkpoint_id=checkpoint_id,
-            index_name=clean_index,
-            synced_doc_count=synced_doc_count,
-            version=version,
-            ts=now,
-        )
-        checksum = self._checkpoint_checksum(
-            checkpoint_id=checkpoint_id,
-            tenant_id=clean_tenant,
-            index_name=clean_index,
-            rrf_k=valid_rrf_k,
-            vector_dims=valid_dims,
-            synced_doc_count=synced_doc_count,
-            checkpoint_token=token,
-            status=status,
-            version=version,
-            updated_at=now,
-        )
+            checkpoint_id = f"chk_f14_{secrets.token_hex(12)}"
+            now = utc_now_iso()
+            version = 1
+            synced_doc_count = 0
+            status = "active"
+            token = self._checkpoint_token(
+                tenant_id=clean_tenant,
+                checkpoint_id=checkpoint_id,
+                index_name=clean_index,
+                synced_doc_count=synced_doc_count,
+                version=version,
+                ts=now,
+            )
+            checksum = self._checkpoint_checksum(
+                checkpoint_id=checkpoint_id,
+                tenant_id=clean_tenant,
+                index_name=clean_index,
+                rrf_k=valid_rrf_k,
+                vector_dims=valid_dims,
+                synced_doc_count=synced_doc_count,
+                checkpoint_token=token,
+                status=status,
+                version=version,
+                updated_at=now,
+            )
 
-        try:
-            with self._db.connect() as conn:
+            try:
                 conn.execute(
                     """
                     INSERT INTO supervideodownloader_search_sync_checkpoints_f14
@@ -344,59 +415,61 @@ class HybridSearchAdapterService:
                         now,
                     ),
                 )
-                conn.commit()
-        except sqlite3.IntegrityError as exc:
-            raise DomainValidationError(
-                f"Search checkpoint for index '{clean_index}' already exists for tenant",
-                code="DUPLICATE_INDEX_NAME",
-            ) from exc
+            except sqlite3.IntegrityError as exc:
+                raise DomainValidationError(
+                    f"Search checkpoint for index '{clean_index}' already exists for tenant",
+                    code="DUPLICATE_INDEX_NAME",
+                ) from exc
 
-        result = {
-            "id": checkpoint_id,
-            "tenant_id": clean_tenant,
-            "index_name": clean_index,
-            "rrf_k": valid_rrf_k,
-            "vector_dims": valid_dims,
-            "synced_doc_count": synced_doc_count,
-            "checkpoint_token": token,
-            "status": status,
-            "version": version,
-            "audit_checksum": checksum,
-            "created_at": now,
-            "updated_at": now,
-        }
-
-        self._shared.save_idempotency(
-            tenant_id=clean_tenant,
-            scope="f14.create_checkpoint",
-            idempotency_key=idempotency_key,
-            payload=req_payload,
-            response=result,
-            status_code=201,
-        )
-        self._shared.record_usage(
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            feature_code=F14_FEATURE_CODE,
-            operation="create_checkpoint",
-            units=1.0,
-            cost_micro_usd=100,
-            metadata={"checkpoint_id": checkpoint_id, "index_name": clean_index},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=F14_EVENT_TYPE,
-            source=F14_EVENT_SOURCE,
-            subject=f"checkpoints/{checkpoint_id}",
-            data={
-                "action": "checkpoint.created",
-                "checkpoint_id": checkpoint_id,
+            result = {
+                "id": checkpoint_id,
+                "tenant_id": clean_tenant,
                 "index_name": clean_index,
                 "rrf_k": valid_rrf_k,
                 "vector_dims": valid_dims,
+                "synced_doc_count": synced_doc_count,
+                "checkpoint_token": token,
+                "status": status,
                 "version": version,
-            },
-        )
+                "audit_checksum": checksum,
+                "created_at": now,
+                "updated_at": now,
+            }
+
+            self._shared.save_idempotency(
+                connection=conn,
+                tenant_id=clean_tenant,
+                scope="f14.create_checkpoint",
+                idempotency_key=idempotency_key,
+                payload=req_payload,
+                response=result,
+                status_code=201,
+            )
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                feature_code=F14_FEATURE_CODE,
+                operation="create_checkpoint",
+                units=1.0,
+                cost_micro_usd=100,
+                metadata={"checkpoint_id": checkpoint_id, "index_name": clean_index},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=clean_tenant,
+                event_type=F14_EVENT_TYPE,
+                source=F14_EVENT_SOURCE,
+                subject=f"checkpoints/{checkpoint_id}",
+                data={
+                    "action": "checkpoint.created",
+                    "checkpoint_id": checkpoint_id,
+                    "index_name": clean_index,
+                    "rrf_k": valid_rrf_k,
+                    "vector_dims": valid_dims,
+                    "version": version,
+                },
+            )
         self._circuit_breaker.record_success(clean_tenant)
         return result
 
@@ -467,7 +540,8 @@ class HybridSearchAdapterService:
                 )
             valid_status = clean_status
 
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT *
@@ -549,31 +623,32 @@ class HybridSearchAdapterService:
                 """,
                 (clean_id, clean_tenant),
             ).fetchone()
-            conn.commit()
 
-        result = self._row_to_checkpoint(updated_row)
-        self._shared.record_usage(
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            feature_code=F14_FEATURE_CODE,
-            operation="update_checkpoint",
-            units=1.0,
-            cost_micro_usd=50,
-            metadata={"checkpoint_id": clean_id, "version": new_version},
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=F14_EVENT_TYPE,
-            source=F14_EVENT_SOURCE,
-            subject=f"checkpoints/{clean_id}",
-            data={
-                "action": "checkpoint.updated",
-                "checkpoint_id": clean_id,
-                "rrf_k": new_rrf_k,
-                "status": new_status,
-                "version": new_version,
-            },
-        )
+            result = self._row_to_checkpoint(updated_row)
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                feature_code=F14_FEATURE_CODE,
+                operation="update_checkpoint",
+                units=1.0,
+                cost_micro_usd=50,
+                metadata={"checkpoint_id": clean_id, "version": new_version},
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=clean_tenant,
+                event_type=F14_EVENT_TYPE,
+                source=F14_EVENT_SOURCE,
+                subject=f"checkpoints/{clean_id}",
+                data={
+                    "action": "checkpoint.updated",
+                    "checkpoint_id": clean_id,
+                    "rrf_k": new_rrf_k,
+                    "status": new_status,
+                    "version": new_version,
+                },
+            )
         self._circuit_breaker.record_success(clean_tenant)
         return result
 
@@ -595,7 +670,8 @@ class HybridSearchAdapterService:
         ):
             raise DomainValidationError("expected_version must be a positive integer")
 
-        with self._db.connect() as conn:
+        with closing(self._db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT version
@@ -646,38 +722,39 @@ class HybridSearchAdapterService:
                     f"Version conflict on checkpoint '{clean_id}'",
                     current_version=latest_version,
                 )
-            conn.commit()
 
-        result = {
-            "deleted": True,
-            "id": clean_id,
-            "tenant_id": clean_tenant,
-            "version": expected_version,
-            "deleted_doc_count": deleted_doc_count,
-        }
-        self._shared.record_usage(
-            tenant_id=clean_tenant,
-            actor_id=clean_actor,
-            feature_code=F14_FEATURE_CODE,
-            operation="delete_checkpoint",
-            units=1.0,
-            cost_micro_usd=50,
-            metadata={
-                "checkpoint_id": clean_id,
+            result = {
+                "deleted": True,
+                "id": clean_id,
+                "tenant_id": clean_tenant,
+                "version": expected_version,
                 "deleted_doc_count": deleted_doc_count,
-            },
-        )
-        self._shared.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=F14_EVENT_TYPE,
-            source=F14_EVENT_SOURCE,
-            subject=f"checkpoints/{clean_id}",
-            data={
-                "action": "checkpoint.deleted",
-                "checkpoint_id": clean_id,
-                "deleted_doc_count": deleted_doc_count,
-            },
-        )
+            }
+            self._shared.record_usage(
+                connection=conn,
+                tenant_id=clean_tenant,
+                actor_id=clean_actor,
+                feature_code=F14_FEATURE_CODE,
+                operation="delete_checkpoint",
+                units=1.0,
+                cost_micro_usd=50,
+                metadata={
+                    "checkpoint_id": clean_id,
+                    "deleted_doc_count": deleted_doc_count,
+                },
+            )
+            self._shared.emit_cloudevent(
+                connection=conn,
+                tenant_id=clean_tenant,
+                event_type=F14_EVENT_TYPE,
+                source=F14_EVENT_SOURCE,
+                subject=f"checkpoints/{clean_id}",
+                data={
+                    "action": "checkpoint.deleted",
+                    "checkpoint_id": clean_id,
+                    "deleted_doc_count": deleted_doc_count,
+                },
+            )
         self._circuit_breaker.record_success(clean_tenant)
         return result
 
@@ -705,6 +782,7 @@ class HybridSearchAdapterService:
         meta = dict(metadata) if metadata is not None else {}
 
         req_payload = {
+            "actor_id": clean_actor,
             "checkpoint_id": clean_chk_id,
             "external_doc_id": clean_ext_id,
             "title": clean_title,
@@ -920,15 +998,20 @@ class HybridSearchAdapterService:
                 (clean_tenant, clean_chk_id),
             ).fetchall()
             visible_rows = []
+            visible_vectors = []
             for row in doc_rows:
                 try:
                     meta = json.loads(row["metadata_json"])
-                except (ValueError, TypeError):
+                    vec = _validate_embedding(
+                        json.loads(row["embedding_json"]), expected_dims=vector_dims
+                    )
+                except (ValueError, TypeError, RecursionError, DomainValidationError):
                     continue
                 if isinstance(meta, dict) and not _held_artifact(
                     conn, clean_tenant, row["external_doc_id"], meta
                 ):
                     visible_rows.append(row)
+                    visible_vectors.append(vec)
             doc_rows = visible_rows
 
         total_candidates = len(doc_rows)
@@ -998,8 +1081,7 @@ class HybridSearchAdapterService:
                     denom = tf + _BM25_K1 * (1.0 - _BM25_B + _BM25_B * (dl / avgdl))
                     bm25 += idf_map[term] * ((tf * (_BM25_K1 + 1.0)) / denom)
 
-            doc_vec = json.loads(row["embedding_json"])
-            vec_score = _cosine_similarity(valid_query_vec, doc_vec)
+            vec_score = _cosine_similarity(valid_query_vec, visible_vectors[idx])
             scored.append(
                 {
                     "id": str(row["id"]),
