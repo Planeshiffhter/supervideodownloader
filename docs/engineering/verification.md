@@ -629,3 +629,19 @@ storage locator is retained, no storage is accessed, and no network savings
 or release authorization is certified. Legacy storage claims are not adopted.
 Production cross-job authorization, physical content-addressed storage,
 reference lifecycle and measured savings remain unverified.
+
+### R13-F46 local swarm manifest and piece review
+
+Compose F46 with this foundation and run `python -m scripts.ci.smoke_f46_foundation`.
+`serve --database PATH --f46-review` mounts admin-key-authenticated local
+manifest POST and owner-scoped GET at
+`/api/v2/supervideodownloader/bittorrent-webseed-hybrid-swarm/reviews`
+plus POST `/{swarm}/pieces/{index}` (bounded octet-stream, explicit expected
+version and declared peer/webseed source label). Exactly one SHA-256 per piece
+and exact byte lengths including the final short piece are required. Local
+receipt completeness is independent of any untrusted transfer counters;
+manifest provenance, physical retention, origin offload, tracker/peer transport,
+HTTP/3 and external release are not proven. No tracker or WebSeed is contacted,
+no automatic tunnel is selected and no network usage/savings are billed.
+The prior unpinned/overridable fetch path is unavailable pending authorized
+transport integration. Legacy rows are not promoted to verified evidence.

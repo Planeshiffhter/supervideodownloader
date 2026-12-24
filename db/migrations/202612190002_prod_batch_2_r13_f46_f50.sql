@@ -231,3 +231,15 @@ CREATE TABLE IF NOT EXISTS svd_b2_mirror_probes (
     created_at TEXT NOT NULL,
     FOREIGN KEY (pool_id) REFERENCES svd_b2_mirror_pools(pool_id) ON DELETE CASCADE
 );
+
+-- Newly reviewed F46 manifests only. Legacy transfer counters are not evidence.
+CREATE TABLE IF NOT EXISTS svd_b2_f46_review_owners (
+    swarm_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    tracker_digest TEXT NOT NULL,
+    webseed_digest TEXT NOT NULL,
+    FOREIGN KEY (swarm_id) REFERENCES svd_b2_bt_swarms(swarm_id)
+);
+CREATE INDEX IF NOT EXISTS idx_b2_f46_review_owner
+    ON svd_b2_f46_review_owners(tenant_id, actor_id, swarm_id);
