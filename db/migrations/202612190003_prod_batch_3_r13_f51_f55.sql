@@ -262,3 +262,18 @@ CREATE TABLE IF NOT EXISTS svd_b3_f52_held (
     payload BLOB,
     UNIQUE(portal_id, filename)
 );
+
+-- F53 new owner-scoped policies and bounded receipt provenance; no release.
+CREATE TABLE IF NOT EXISTS svd_b3_f53_owners (
+    policy_id TEXT PRIMARY KEY REFERENCES svd_b3_malware_policies(policy_id) ON DELETE CASCADE,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS svd_b3_f53_receipts (
+    verdict_id TEXT PRIMARY KEY REFERENCES svd_b3_scan_verdicts(verdict_id) ON DELETE CASCADE,
+    policy_id TEXT NOT NULL REFERENCES svd_b3_malware_policies(policy_id) ON DELETE CASCADE,
+    request_key TEXT,
+    source_upload_id TEXT,
+    byte_length INTEGER NOT NULL,
+    UNIQUE(policy_id, request_key)
+);
