@@ -307,3 +307,22 @@ CREATE TABLE IF NOT EXISTS svd_b2_f49_chunks (
     UNIQUE(stream_id,nonce),
     FOREIGN KEY(stream_id) REFERENCES svd_b2_f49_streams(stream_id)
 );
+
+-- F50 owner-scoped local fixture receipts; never live mirror health.
+CREATE TABLE IF NOT EXISTS svd_b2_f50_reviews (
+    review_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    expected_sha256 TEXT NOT NULL,
+    expected_size INTEGER NOT NULL,
+    candidates_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS svd_b2_f50_checks (
+    review_id TEXT NOT NULL REFERENCES svd_b2_f50_reviews(review_id) ON DELETE CASCADE,
+    candidate TEXT NOT NULL,
+    observed_sha256 TEXT NOT NULL,
+    observed_size INTEGER NOT NULL,
+    matched INTEGER NOT NULL CHECK (matched IN (0, 1)),
+    PRIMARY KEY (review_id, candidate)
+);

@@ -698,3 +698,6 @@ adopted. Retired active ciphertext rows are removed, not a claim of physical
 erasure or backup crypto-shredding. Client key persistence/recovery, recipient
 sharing, independently audited end-to-end protocol, UI and measured CPU/hosted
 acceptance remain open.
+
+### F50 local mirror fixture review
+A composed F50 build enables `--f50-review` with the configured signing and encryption secrets and authenticated admin credentials. POST a private review with 2–16 candidate labels, expected SHA-256 and size (1 MiB maximum); POST raw local fixture bytes to `/api/v2/supervideodownloader/adaptive-multi-mirror-failover/reviews/{review_id}/checks/{candidate}`; GET the review for exact digest/size receipts and the first matching fixture. Labels are not URLs; no fetching, live SLA, content release, or actual failover is implied. Exact duplicate checks replay; conflicting bytes require a new review. Run `python -m scripts.ci.smoke_f50_foundation` in the composed checkout. External transport, durable circuit state, review retention policy, and real deployment acceptance remain open.
