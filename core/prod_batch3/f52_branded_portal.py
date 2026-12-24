@@ -1,12 +1,13 @@
-"""R13-F52: Branded Portal & Watch-Folder — Live SQLite service with real watch-folder scanning, EICAR abuse gate, byte quota enforcement, R22 ReBAC, and R38 metadata autofill."""
+"""R13-F52 private intake and operator watch-folder receipts."""
 
 from __future__ import annotations
 
 import json
+import os
+import stat
 import re
 import secrets
 from pathlib import Path
-from typing import Any
 
 from core.prod_batch3.repositories import (
     Batch3SqliteDatabase,
@@ -21,7 +22,7 @@ from core.prod_batch3.repositories import (
 FEATURE_ID = "R13-F52"
 EVENT_TYPE = "com.aether.r13.branded_portal_watch_folder.v1"
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,48}$")
-_SUBDIR_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_/-]{1,64}$")
+_SUBDIR_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{1,64}$")
 EICAR_SIGNATURE = (
     b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 )
@@ -51,398 +52,435 @@ def autofill_intake_metadata(filename: str, *, brand_name: str) -> list[str]:
     return sorted(set(tags))
 
 
-class BrandedPortalWatchFolderService:
-    """Live SQLite-backed R13-F52 branded intake portal and OS watch-folder scanner."""
+MAX_FILE = 1024 * 1024
+MAX_QUOTA = 64 * MAX_FILE
+MAX_RECEIPTS = 1024
+MAX_SCAN_ENTRIES = 128
+_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_. -]{0,119}")
 
-    def __init__(
-        self,
-        db: Batch3SqliteDatabase,
-        *,
-        limiter: TenantTokenBucketLimiter | None = None,
-    ) -> None:
+
+def _valid_name(name):
+    return (
+        isinstance(name, str)
+        and bool(_NAME.fullmatch(name))
+        and not name.endswith((".", " "))
+    )
+
+
+def _invalid(message, code="INVALID_INTAKE"):
+    return DomainValidationError(message, code=code)
+
+
+def _directory_fd(path):
+    """Open every absolute component without following symlinks."""
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts or not hasattr(os, "O_NOFOLLOW"):
+        raise _invalid("A private absolute operator directory is required.")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for component in path.parts[1:]:
+            next_fd = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+class BrandedPortalWatchFolderService:
+    """Owner-scoped private held data, not a public portal or malware clearance."""
+
+    def __init__(self, db: Batch3SqliteDatabase, *, limiter=None):
         self._db = db
+        # Shared in-memory limiter is not a production distributed policy.
         self._limiter = limiter if limiter is not None else TenantTokenBucketLimiter()
 
-    def _row_to_dict(self, row: Any) -> dict[str, Any]:
-        quota = int(row["quota_bytes"])
-        used = int(row["bytes_used"])
-        return {
-            "portal_id": str(row["portal_id"]),
-            "tenant_id": str(row["tenant_id"]),
-            "portal_slug": str(row["portal_slug"]),
-            "brand_name": str(row["brand_name"]),
-            "watch_subdir": str(row["watch_subdir"]),
-            "quota_bytes": quota,
-            "bytes_used": used,
-            "quota_remaining_bytes": max(0, quota - used),
-            "uploads_accepted": int(row["uploads_accepted"]),
-            "uploads_blocked": int(row["uploads_blocked"]),
-            "rebac_policy": str(row["rebac_policy"]),
-            "status": str(row["status"]),
-            "version": int(row["version"]),
-            "created_at": str(row["created_at"]),
-            "updated_at": str(row["updated_at"]),
-        }
+    def _row(self, tenant, actor, portal_id):
+        row = self._db.conn.execute(
+            """SELECT p.* FROM svd_b3_portals p JOIN svd_b3_f52_owners o USING(portal_id)
+            WHERE p.portal_id=? AND p.tenant_id=? AND o.tenant_id=? AND o.actor_id=? AND p.deleted=0""",
+            (portal_id, tenant, tenant, actor),
+        ).fetchone()
+        if row is None:
+            raise ResourceNotFoundError("Private intake portal not found.")
+        return row
 
-    def get_watch_folder_path(self, tenant_id: str, portal_id: str) -> Path:
-        portal = self.get_portal(tenant_id, portal_id)
-        base = (self._db.storage_root / "portals" / tenant_id).resolve()
-        target = (base / portal["watch_subdir"]).resolve()
-        if not str(target).startswith(str(base)):
-            raise DomainValidationError(
-                "Watch-folder path escapes tenant root.", code="PATH_TRAVERSAL"
-            )
-        target.mkdir(parents=True, exist_ok=True)
-        return target
+    @staticmethod
+    def _report(row):
+        return {
+            "portal_id": row["portal_id"],
+            "tenant_id": row["tenant_id"],
+            "portal_slug": row["portal_slug"],
+            "brand_name": row["brand_name"],
+            "watch_subdir": row["watch_subdir"],
+            "quota_bytes": row["quota_bytes"],
+            "bytes_used": row["bytes_used"],
+            "quota_remaining_bytes": row["quota_bytes"] - row["bytes_used"],
+            "uploads_held": row["uploads_accepted"],
+            "uploads_blocked": row["uploads_blocked"],
+            "status": "private_hold",
+            "version": row["version"],
+            "release_authorized": False,
+        }
 
     def create_portal(
         self,
-        tenant_id: str,
-        actor_id: str,
+        tenant_id,
+        actor_id,
         *,
-        portal_slug: str,
-        brand_name: str,
-        watch_subdir: str,
-        quota_bytes: int,
-        rebac_policy: str = "tenant_member",
-        idempotency_key: str | None = None,
-    ) -> tuple[int, dict[str, Any]]:
-        self._limiter.consume(tenant_id)
-        clean_slug = portal_slug.strip().lower()
-        if not _SLUG_RE.fullmatch(clean_slug):
-            raise DomainValidationError(
-                "portal_slug must be 3-49 lowercase alphanumeric/hyphen characters."
-            )
-        clean_brand = brand_name.strip()
-        if not clean_brand:
-            raise DomainValidationError("brand_name must be a non-empty string.")
-        clean_subdir = watch_subdir.strip().strip("/")
+        portal_slug,
+        brand_name,
+        watch_subdir,
+        quota_bytes,
+        rebac_policy="tenant_member",
+        idempotency_key=None,
+    ):
         if (
-            not clean_subdir
-            or ".." in clean_subdir
-            or not _SUBDIR_RE.fullmatch(clean_subdir)
+            not isinstance(portal_slug, str)
+            or not _SLUG_RE.fullmatch(portal_slug)
+            or not isinstance(brand_name, str)
+            or not 1 <= len(brand_name.strip()) <= 80
+            or any(ord(c) < 32 for c in brand_name)
+            or not isinstance(watch_subdir, str)
+            or not _SUBDIR_RE.fullmatch(watch_subdir)
+            or type(quota_bytes) is not int
+            or not 1 <= quota_bytes <= MAX_QUOTA
+            or not isinstance(rebac_policy, str)
+            or rebac_policy not in VALID_REBAC_POLICIES
+            or not tenant_id
+            or not actor_id
         ):
-            raise DomainValidationError(
-                "watch_subdir must be a safe relative directory name without '..'."
-            )
-        if quota_bytes <= 0:
-            raise DomainValidationError("quota_bytes must be a positive integer.")
-        clean_policy = rebac_policy.strip().lower()
-        if clean_policy not in VALID_REBAC_POLICIES:
-            raise DomainValidationError(
-                f"rebac_policy must be one of {sorted(VALID_REBAC_POLICIES)}."
-            )
-
-        req_payload = {
-            "portal_slug": clean_slug,
-            "brand_name": clean_brand,
-            "watch_subdir": clean_subdir,
-            "quota_bytes": quota_bytes,
-            "rebac_policy": clean_policy,
-        }
-        hit = self._db.check_idempotency(
-            tenant_id=tenant_id,
-            feature_id=FEATURE_ID,
-            idempotency_key=idempotency_key,
-            request_payload=req_payload,
-        )
-        if hit is not None:
-            return hit.status, hit.body
-
-        portal_id = f"prt_{secrets.token_hex(8)}"
-        now = utc_now_iso()
-        self._db.conn.execute(
-            """
-            INSERT INTO svd_b3_portals (
-                portal_id, tenant_id, portal_slug, brand_name, watch_subdir,
-                quota_bytes, bytes_used, uploads_accepted, uploads_blocked,
-                rebac_policy, status, version, deleted, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 'active', 1, 0, ?, ?)
-            """,
-            (
-                portal_id,
-                tenant_id,
-                clean_slug,
-                clean_brand,
-                clean_subdir,
-                quota_bytes,
-                clean_policy,
-                now,
-                now,
-            ),
-        )
-        self._db.conn.commit()
-        self.get_watch_folder_path(tenant_id, portal_id)
-        self._db.append_usage_ledger(
-            tenant_id=tenant_id,
-            feature_id=FEATURE_ID,
-            resource_id=portal_id,
+            raise _invalid("Invalid bounded portal fields.")
+        if idempotency_key is not None and (
+            not isinstance(idempotency_key, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", idempotency_key)
+        ):
+            raise _invalid("Invalid idempotency key.")
+        payload = dict(
             actor_id=actor_id,
-            units_consumed=1,
+            portal_slug=portal_slug,
+            brand_name=brand_name.strip(),
+            watch_subdir=watch_subdir,
+            quota_bytes=quota_bytes,
+            rebac_policy=rebac_policy,
         )
-        record = self.get_portal(tenant_id, portal_id)
-        self._db.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=EVENT_TYPE,
-            subject=portal_id,
-            data={"action": "created", "portal_slug": clean_slug},
-        )
-        self._db.save_idempotency(
-            tenant_id=tenant_id,
-            feature_id=FEATURE_ID,
-            idempotency_key=idempotency_key,
-            request_payload=req_payload,
-            response_status=201,
-            response_body=record,
-        )
-        return 201, record
+        with self._db.transaction():
+            hit = self._db.check_idempotency(
+                tenant_id=tenant_id,
+                feature_id=FEATURE_ID,
+                idempotency_key=idempotency_key,
+                request_payload=payload,
+            )
+            if hit:
+                self._row(tenant_id, actor_id, hit.body["portal_id"])
+                return hit.status, hit.body
+            if self._db.conn.execute(
+                "SELECT 1 FROM svd_b3_f52_owners WHERE tenant_id=? AND actor_id=? AND portal_slug=?",
+                (tenant_id, actor_id, portal_slug),
+            ).fetchone():
+                raise _invalid("Portal slug already provisioned.", "PORTAL_CONFLICT")
+            portal_id = "prt_" + secrets.token_hex(16)
+            now = utc_now_iso()
+            self._db.conn.execute(
+                """INSERT INTO svd_b3_portals
+                (portal_id,tenant_id,portal_slug,brand_name,watch_subdir,quota_bytes,rebac_policy,status,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,'private_hold',?,?)""",
+                (
+                    portal_id,
+                    tenant_id,
+                    portal_slug,
+                    brand_name.strip(),
+                    watch_subdir,
+                    quota_bytes,
+                    "org_admin",
+                    now,
+                    now,
+                ),
+            )
+            self._db.conn.execute(
+                "INSERT INTO svd_b3_f52_owners VALUES(?,?,?,?)",
+                (portal_id, tenant_id, actor_id, portal_slug),
+            )
+            self._db.emit_cloudevent(
+                tenant_id=tenant_id,
+                event_type=EVENT_TYPE,
+                subject=portal_id,
+                data={"action": "private_portal_created"},
+            )
+            result = self._report(self._row(tenant_id, actor_id, portal_id))
+            self._db.save_idempotency(
+                tenant_id=tenant_id,
+                feature_id=FEATURE_ID,
+                idempotency_key=idempotency_key,
+                request_payload=payload,
+                response_status=201,
+                response_body=result,
+            )
+            return 201, result
 
-    def list_portals(self, tenant_id: str) -> list[dict[str, Any]]:
-        rows = self._db.conn.execute(
-            """
-            SELECT * FROM svd_b3_portals
-            WHERE tenant_id = ? AND deleted = 0
-            ORDER BY created_at DESC
-            """,
-            (tenant_id,),
-        ).fetchall()
-        return [self._row_to_dict(r) for r in rows]
+    def list_portals(self, tenant_id, actor_id=None):
+        if not actor_id:
+            return []
+        return [
+            self._report(row)
+            for row in self._db.conn.execute(
+                """SELECT p.* FROM svd_b3_portals p JOIN svd_b3_f52_owners o USING(portal_id)
+            WHERE p.tenant_id=? AND o.tenant_id=? AND o.actor_id=? AND p.deleted=0 ORDER BY p.created_at DESC LIMIT 100""",
+                (tenant_id, tenant_id, actor_id),
+            )
+        ]
 
-    def get_portal(self, tenant_id: str, portal_id: str) -> dict[str, Any]:
-        row = self._db.conn.execute(
-            """
-            SELECT * FROM svd_b3_portals
-            WHERE tenant_id = ? AND portal_id = ? AND deleted = 0
-            """,
-            (tenant_id, portal_id),
-        ).fetchone()
-        if row is None:
-            raise ResourceNotFoundError(f"Branded portal '{portal_id}' not found.")
-        return self._row_to_dict(row)
+    def get_portal(self, tenant_id, portal_id, *, actor_id=None):
+        return self._report(self._row(tenant_id, actor_id, portal_id))
+
+    def get_watch_folder_path(self, tenant_id, portal_id, *, actor_id=None):
+        row = self._row(tenant_id, actor_id, portal_id)
+        # No caller-controlled filesystem components, no creation or symlink resolution.
+        return self._db.storage_root.absolute() / row["portal_id"]
+
+    @staticmethod
+    def _upload(row):
+        return {
+            "upload_record_id": row["upload_record_id"],
+            "filename": row["filename"],
+            "byte_length": row["byte_length"],
+            "sha256_hex": row["sha256_hex"],
+            "scan_verdict": row["scan_verdict"],
+            "auto_tags": json.loads(row["auto_tags_json"]),
+            "release_authorized": False,
+        }
 
     def ingest_upload(
         self,
-        tenant_id: str,
-        actor_id: str,
-        portal_id: str,
+        tenant_id,
+        actor_id,
+        portal_id,
         *,
-        filename: str,
-        payload_bytes: bytes,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        """Accept or quarantine an intake upload with EICAR malware check, quota guard, and R38 autofill."""
-        self._limiter.consume(tenant_id)
-        current = self.get_portal(tenant_id, portal_id)
-        if current["version"] != expected_version:
-            raise OptimisticLockError(
-                f"Expected version {expected_version}, current is {current['version']}.",
-                current_version=current["version"],
-            )
-        clean_name = Path(filename.strip()).name
-        if not clean_name or clean_name in {".", ".."} or not payload_bytes:
-            raise DomainValidationError(
-                "filename must be a valid basename and payload must be non-empty."
-            )
-
-        byte_len = len(payload_bytes)
+        filename,
+        payload_bytes,
+        expected_version,
+    ):
+        if (
+            not _valid_name(filename)
+            or not isinstance(payload_bytes, bytes)
+            or not 1 <= len(payload_bytes) <= MAX_FILE
+            or type(expected_version) is not int
+            or expected_version < 1
+        ):
+            raise _invalid("Invalid basename, fixture bytes, or version.")
+        size = len(payload_bytes)
         digest = sha256_hex(payload_bytes)
-        tags = autofill_intake_metadata(clean_name, brand_name=current["brand_name"])
-        now = utc_now_iso()
-        upload_record_id = f"up_{secrets.token_hex(8)}"
-
-        is_malware = EICAR_SIGNATURE in payload_bytes or payload_bytes.startswith(
-            (b"\x7fELF", b"MZ")
-        )
-        exceeds_quota = (current["bytes_used"] + byte_len) > current["quota_bytes"]
-
-        if is_malware:
-            verdict = "quarantined_malware"
-        elif exceeds_quota:
-            verdict = "blocked_quota"
-        else:
-            verdict = "accepted"
-
-        new_used = (
-            current["bytes_used"] + byte_len
-            if verdict == "accepted"
-            else current["bytes_used"]
-        )
-        new_accepted = current["uploads_accepted"] + (1 if verdict == "accepted" else 0)
-        new_blocked = current["uploads_blocked"] + (0 if verdict == "accepted" else 1)
-
-        if verdict == "accepted":
-            watch_dir = self.get_watch_folder_path(tenant_id, portal_id)
-            (watch_dir / clean_name).write_bytes(payload_bytes)
-
-        self._db.conn.execute(
-            """
-            INSERT INTO svd_b3_portal_uploads (
-                upload_record_id, portal_id, tenant_id, filename, byte_length,
-                sha256_hex, scan_verdict, auto_tags_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                upload_record_id,
-                portal_id,
-                tenant_id,
-                clean_name,
-                byte_len,
-                digest,
-                verdict,
-                json.dumps(tags),
-                now,
-            ),
-        )
-        cur = self._db.conn.execute(
-            """
-            UPDATE svd_b3_portals
-            SET bytes_used = ?, uploads_accepted = ?, uploads_blocked = ?,
-                version = version + 1, updated_at = ?
-            WHERE tenant_id = ? AND portal_id = ? AND version = ? AND deleted = 0
-            """,
-            (
-                new_used,
-                new_accepted,
-                new_blocked,
-                now,
-                tenant_id,
-                portal_id,
-                expected_version,
-            ),
-        )
-        self._db.conn.commit()
-        if cur.rowcount == 0:
-            raise OptimisticLockError(
-                "Concurrent modification detected.", current_version=current["version"]
+        with self._db.transaction():
+            current = self._row(tenant_id, actor_id, portal_id)
+            old = self._db.conn.execute(
+                """SELECT u.* FROM svd_b3_portal_uploads u JOIN svd_b3_f52_held h ON h.upload_id=u.upload_record_id
+                WHERE h.portal_id=? AND h.filename=?""",
+                (portal_id, filename),
+            ).fetchone()
+            if old:
+                if old["sha256_hex"] != digest or old["byte_length"] != size:
+                    raise _invalid(
+                        "Filename has a different immutable receipt.", "UPLOAD_CONFLICT"
+                    )
+                return dict(
+                    self._report(current),
+                    latest_upload=self._upload(old),
+                    replayed=True,
+                )
+            if current["version"] != expected_version:
+                raise OptimisticLockError(
+                    "Version conflict.", current_version=current["version"]
+                )
+            if current["uploads_accepted"] + current["uploads_blocked"] >= MAX_RECEIPTS:
+                raise _invalid("Receipt capacity reached.")
+            # This is only a conservative marker rejection, not a malware clearance.
+            if EICAR_SIGNATURE in payload_bytes or payload_bytes.startswith(
+                (b"\x7fELF", b"MZ")
+            ):
+                verdict = "blocked_marker"
+            elif current["bytes_used"] + size > current["quota_bytes"]:
+                verdict = "blocked_quota"
+            else:
+                verdict = "held_pending_scan"
+            held = verdict == "held_pending_scan"
+            upload_id = "up_" + secrets.token_hex(16)
+            now = utc_now_iso()
+            tags = autofill_intake_metadata(filename, brand_name=current["brand_name"])
+            self._db.conn.execute(
+                "INSERT INTO svd_b3_portal_uploads VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    upload_id,
+                    portal_id,
+                    tenant_id,
+                    filename,
+                    size,
+                    digest,
+                    verdict,
+                    json.dumps(tags),
+                    now,
+                ),
             )
-        self._db.append_usage_ledger(
-            tenant_id=tenant_id,
-            feature_id=FEATURE_ID,
-            resource_id=portal_id,
-            actor_id=actor_id,
-            bytes_transferred=byte_len if verdict == "accepted" else 0,
-            units_consumed=1,
-        )
-        updated = self.get_portal(tenant_id, portal_id)
-        updated["latest_upload"] = {
-            "upload_record_id": upload_record_id,
-            "filename": clean_name,
-            "byte_length": byte_len,
-            "sha256_hex": digest,
-            "scan_verdict": verdict,
-            "auto_tags": tags,
-        }
-        self._db.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=EVENT_TYPE,
-            subject=portal_id,
-            data={
-                "action": "upload_processed",
-                "filename": clean_name,
-                "scan_verdict": verdict,
-            },
-        )
-        return updated
-
-    def scan_watch_folder(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        portal_id: str,
-        *,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        """Scan the portal's real OS watch-folder directory and ingest any unindexed files."""
-        watch_dir = self.get_watch_folder_path(tenant_id, portal_id)
-        existing_hashes = {
-            str(r["sha256_hex"])
-            for r in self._db.conn.execute(
-                "SELECT sha256_hex FROM svd_b3_portal_uploads WHERE tenant_id = ? AND portal_id = ?",
-                (tenant_id, portal_id),
-            ).fetchall()
-        }
-        version = expected_version
-        ingested_count = 0
-        latest = self.get_portal(tenant_id, portal_id)
-        for path in sorted(watch_dir.iterdir()):
-            if not path.is_file():
-                continue
-            raw = path.read_bytes()
-            if not raw or sha256_hex(raw) in existing_hashes:
-                continue
-            latest = self.ingest_upload(
-                tenant_id,
-                actor_id,
-                portal_id,
-                filename=path.name,
-                payload_bytes=raw,
-                expected_version=version,
+            self._db.conn.execute(
+                "INSERT INTO svd_b3_f52_held VALUES(?,?,?,?)",
+                (upload_id, portal_id, filename, payload_bytes if held else None),
             )
-            version = latest["version"]
-            ingested_count += 1
-        latest["watch_folder_new_files"] = ingested_count
-        return latest
+            self._db.conn.execute(
+                """UPDATE svd_b3_portals SET bytes_used=bytes_used+?,uploads_accepted=uploads_accepted+?,
+                uploads_blocked=uploads_blocked+?,version=version+1,updated_at=? WHERE portal_id=?""",
+                (size if held else 0, int(held), int(not held), now, portal_id),
+            )
+            self._db.append_usage_ledger(
+                tenant_id=tenant_id,
+                feature_id=FEATURE_ID,
+                resource_id=upload_id,
+                actor_id=actor_id,
+                bytes_transferred=0,
+                units_consumed=0,
+            )
+            self._db.emit_cloudevent(
+                tenant_id=tenant_id,
+                event_type=EVENT_TYPE,
+                subject=portal_id,
+                data={
+                    "action": "private_intake_receipt",
+                    "upload_id": upload_id,
+                    "verdict": verdict,
+                },
+            )
+            receipt = self._db.conn.execute(
+                "SELECT * FROM svd_b3_portal_uploads WHERE upload_record_id=?",
+                (upload_id,),
+            ).fetchone()
+            return dict(
+                self._report(self._row(tenant_id, actor_id, portal_id)),
+                latest_upload=self._upload(receipt),
+                replayed=False,
+            )
 
-    def list_uploads(self, tenant_id: str, portal_id: str) -> list[dict[str, Any]]:
-        self.get_portal(tenant_id, portal_id)
-        rows = self._db.conn.execute(
-            """
-            SELECT upload_record_id, filename, byte_length, sha256_hex,
-                   scan_verdict, auto_tags_json, created_at
-            FROM svd_b3_portal_uploads
-            WHERE tenant_id = ? AND portal_id = ?
-            ORDER BY created_at DESC
-            """,
-            (tenant_id, portal_id),
-        ).fetchall()
+    def list_uploads(self, tenant_id, portal_id, *, actor_id=None):
+        self._row(tenant_id, actor_id, portal_id)
         return [
-            {
-                "upload_record_id": str(r["upload_record_id"]),
-                "filename": str(r["filename"]),
-                "byte_length": int(r["byte_length"]),
-                "sha256_hex": str(r["sha256_hex"]),
-                "scan_verdict": str(r["scan_verdict"]),
-                "auto_tags": json.loads(str(r["auto_tags_json"])),
-                "created_at": str(r["created_at"]),
-            }
-            for r in rows
+            self._upload(row)
+            for row in self._db.conn.execute(
+                "SELECT * FROM svd_b3_portal_uploads WHERE portal_id=? ORDER BY created_at,upload_record_id",
+                (portal_id,),
+            )
         ]
 
-    def delete_portal(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        portal_id: str,
-        *,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        current = self.get_portal(tenant_id, portal_id)
-        if current["version"] != expected_version:
+    def scan_watch_folder(self, tenant_id, actor_id, portal_id, *, expected_version):
+        current = self._row(tenant_id, actor_id, portal_id)
+        if type(expected_version) is not int or current["version"] != expected_version:
             raise OptimisticLockError(
-                f"Expected version {expected_version}, current is {current['version']}.",
-                current_version=current["version"],
+                "Version conflict.", current_version=current["version"]
             )
-        self._db.conn.execute(
-            "DELETE FROM svd_b3_portal_uploads WHERE tenant_id = ? AND portal_id = ?",
-            (tenant_id, portal_id),
+        # Operator creates this private directory explicitly; no arbitrary path is accepted.
+        directory = self.get_watch_folder_path(tenant_id, portal_id, actor_id=actor_id)
+        fd = _directory_fd(directory)
+        scanned = skipped = 0
+        version = expected_version
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise _invalid("Operator folder must be owner-private (0700).")
+            with os.scandir(fd) as entries:
+                names = []
+                for entry in entries:
+                    names.append(entry.name)
+                    if len(names) > MAX_SCAN_ENTRIES:
+                        raise _invalid("Watch folder exceeds scan entry limit.")
+            for name in sorted(names):
+                if not _valid_name(name):
+                    skipped += 1
+                    continue
+                try:
+                    named = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if not stat.S_ISREG(named.st_mode) or named.st_nlink != 1:
+                        skipped += 1
+                        continue
+                    child = os.open(
+                        name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd
+                    )
+                except OSError:
+                    skipped += 1
+                    continue
+                try:
+                    before = os.fstat(child)
+                    if (
+                        (before.st_dev, before.st_ino) != (named.st_dev, named.st_ino)
+                        or not stat.S_ISREG(before.st_mode)
+                        or before.st_nlink != 1
+                        or before.st_uid != os.getuid()
+                        or not 1 <= before.st_size <= MAX_FILE
+                    ):
+                        skipped += 1
+                        continue
+                    data = bytearray()
+                    while len(data) <= MAX_FILE:
+                        chunk = os.read(child, min(65536, MAX_FILE + 1 - len(data)))
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                    after = os.fstat(child)
+                    if len(data) != before.st_size or (
+                        before.st_dev,
+                        before.st_ino,
+                        before.st_size,
+                        before.st_mtime_ns,
+                        before.st_ctime_ns,
+                        before.st_nlink,
+                    ) != (
+                        after.st_dev,
+                        after.st_ino,
+                        after.st_size,
+                        after.st_mtime_ns,
+                        after.st_ctime_ns,
+                        after.st_nlink,
+                    ):
+                        skipped += 1
+                        continue
+                finally:
+                    os.close(child)
+                result = self.ingest_upload(
+                    tenant_id,
+                    actor_id,
+                    portal_id,
+                    filename=name,
+                    payload_bytes=bytes(data),
+                    expected_version=version,
+                )
+                version = result["version"]
+                scanned += not result["replayed"]
+        finally:
+            os.close(fd)
+        return dict(
+            self.get_portal(tenant_id, portal_id, actor_id=actor_id),
+            watch_folder_new_files=scanned,
+            watch_folder_skipped=skipped,
         )
-        cur = self._db.conn.execute(
-            """
-            UPDATE svd_b3_portals
-            SET deleted = 1, version = version + 1, updated_at = ?
-            WHERE tenant_id = ? AND portal_id = ? AND version = ? AND deleted = 0
-            """,
-            (utc_now_iso(), tenant_id, portal_id, expected_version),
-        )
-        self._db.conn.commit()
-        if cur.rowcount == 0:
-            raise OptimisticLockError(
-                "Concurrent modification detected.", current_version=current["version"]
+
+    def delete_portal(self, tenant_id, actor_id, portal_id, *, expected_version):
+        with self._db.transaction():
+            current = self._row(tenant_id, actor_id, portal_id)
+            if (
+                type(expected_version) is not int
+                or current["version"] != expected_version
+            ):
+                raise OptimisticLockError(
+                    "Version conflict.", current_version=current["version"]
+                )
+            self._db.conn.execute(
+                "DELETE FROM svd_b3_portal_uploads WHERE portal_id=?", (portal_id,)
             )
-        self._db.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=EVENT_TYPE,
-            subject=portal_id,
-            data={"action": "deleted", "actor_id": actor_id},
-        )
-        return {"deleted": True, "portal_id": portal_id}
+            self._db.conn.execute(
+                "UPDATE svd_b3_portals SET deleted=1,bytes_used=0,version=version+1,updated_at=? WHERE portal_id=?",
+                (utc_now_iso(), portal_id),
+            )
+            self._db.emit_cloudevent(
+                tenant_id=tenant_id,
+                event_type=EVENT_TYPE,
+                subject=portal_id,
+                data={"action": "private_portal_retired"},
+            )
+            return {"deleted": True, "portal_id": portal_id}
