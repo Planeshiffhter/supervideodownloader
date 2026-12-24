@@ -6,18 +6,14 @@ import hashlib
 import hmac
 import re
 import secrets
-import sqlite3
-from typing import Any
 
 from core.prod_batch1.repositories import (
-    Batch1SqliteDatabase,
     DomainValidationError,
     OptimisticLockError,
     RateLimitExceededError,
     ResourceNotFoundError,
     TenantSlidingCircuitBreaker,
     TenantTokenBucketLimiter,
-    sha256_hex,
     utc_now_iso,
 )
 
@@ -170,535 +166,341 @@ def _next_mirror(current_mirror: str) -> str:
     return MIRROR_ALLOWLIST[0]
 
 
-def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
-    active_mirror = str(row["active_mirror"])
-    repo_id = str(row["repo_id"])
-    revision = str(row["revision"])
-    shard_filename = str(row["shard_filename"])
-    return {
-        "job_id": str(row["job_id"]),
-        "tenant_id": str(row["tenant_id"]),
-        "repo_id": repo_id,
-        "revision": revision,
-        "shard_filename": shard_filename,
-        "expected_sha256": str(row["expected_sha256"]),
-        "verified_sha256": str(row["verified_sha256"])
-        if row["verified_sha256"] is not None
-        else None,
-        "active_mirror": active_mirror,
-        "download_url": f"{active_mirror}/{repo_id}/resolve/{revision}/{shard_filename}",
-        "failover_count": int(row["failover_count"]),
-        "status": str(row["status"]),
-        "version": int(row["version"]),
-        "deleted": bool(row["deleted"]),
-        "created_at": str(row["created_at"]),
-        "updated_at": str(row["updated_at"]),
+SELECT = """SELECT s.*,e.actor_id,e.byte_count,e.evidence_source,e.safetensors_structure_checked
+FROM svd_b1_hf_shards s LEFT JOIN svd_b1_f44_shard_evidence e ON s.tenant_id=e.tenant_id AND s.job_id=e.job_id"""
+
+
+def _row_to_dict(row):
+    owned = row["actor_id"] is not None
+    doc = {
+        k: row[k]
+        for k in (
+            "job_id",
+            "tenant_id",
+            "repo_id",
+            "revision",
+            "shard_filename",
+            "expected_sha256",
+            "active_mirror",
+            "failover_count",
+            "version",
+            "created_at",
+            "updated_at",
+        )
     }
+    doc.update(
+        status=row["status"] if owned else "legacy_unverified",
+        verified_sha256=row["verified_sha256"]
+        if owned and row["status"] == "verified_held"
+        else None,
+        deleted=bool(row["deleted"]),
+        byte_count=row["byte_count"] if owned else None,
+        evidence_source=row["evidence_source"] if owned else None,
+        safetensors_structure_checked=bool(row["safetensors_structure_checked"])
+        if owned
+        else False,
+        mirror_advisory=True,
+        network_transfer_verified=False,
+        release_authorized=False,
+    )
+    return doc
 
 
 class HuggingFaceSharderService:
-    """Tenant-scoped HuggingFace & Safetensors shard job orchestration with mirror failover."""
+    """Private local shard integrity review. No fetch, model load, or release."""
 
-    def __init__(
-        self,
-        db: Batch1SqliteDatabase,
-        limiter: TenantTokenBucketLimiter | None = None,
-        breaker: TenantSlidingCircuitBreaker | None = None,
-    ) -> None:
+    def __init__(self, db, limiter=None, breaker=None):
         self._db = db
         self._limiter = limiter if limiter is not None else TenantTokenBucketLimiter()
         self._breaker = (
             breaker if breaker is not None else TenantSlidingCircuitBreaker()
         )
 
-    def _fetch_active_row(self, tenant_id: str, job_id: str) -> sqlite3.Row:
-        row = self._db.conn.execute(
-            """
-            SELECT job_id, tenant_id, repo_id, revision, shard_filename,
-                   expected_sha256, verified_sha256, active_mirror, failover_count,
-                   status, version, deleted, created_at, updated_at
-            FROM svd_b1_hf_shards
-            WHERE tenant_id = ? AND job_id = ? AND deleted = 0
-            """,
-            (tenant_id, job_id),
+    @staticmethod
+    def _find(conn, tenant, ident, actor=None):
+        row = conn.execute(
+            SELECT + " WHERE s.tenant_id=? AND s.job_id=? AND s.deleted=0",
+            (tenant, ident),
         ).fetchone()
-        if row is None:
+        if row is None or (actor is not None and row["actor_id"] != actor):
             raise ResourceNotFoundError(
-                f"Shard job '{job_id}' was not found for tenant '{tenant_id}'.",
-                code="SHARD_JOB_NOT_FOUND",
+                "Shard job not found.", code="SHARD_JOB_NOT_FOUND"
             )
         return row
 
-    def select_mirror(
-        self,
-        tenant_id: str,
-        *,
-        current_mirror: str | None = None,
-        upstream_status: int | None = None,
-    ) -> str:
-        """Deterministically choose the active allowlisted mirror for a tenant."""
-        clean_tenant = _validate_identifier(
+    @staticmethod
+    def _version(row, expected):
+        _validate_expected_version(expected)
+        if row["version"] != expected:
+            raise OptimisticLockError(
+                "Shard version conflict.", current_version=row["version"]
+            )
+
+    def select_mirror(self, tenant_id, *, current_mirror=None, upstream_status=None):
+        """Select a metadata-only candidate, never automatically use it."""
+        tenant = _validate_identifier(
             tenant_id, field_name="tenant_id", code="INVALID_TENANT"
         )
-        degraded = self._breaker.is_degraded(clean_tenant)
+        degraded = self._breaker.is_degraded(tenant)
         if current_mirror is None:
-            if degraded or upstream_status == 429:
-                return MIRROR_ALLOWLIST[1]
-            return MIRROR_ALLOWLIST[0]
+            return (
+                MIRROR_ALLOWLIST[1]
+                if degraded or upstream_status == 429
+                else MIRROR_ALLOWLIST[0]
+            )
         if current_mirror not in MIRROR_ALLOWLIST:
             raise DomainValidationError(
-                f"Mirror '{current_mirror}' is not in the approved allowlist.",
-                code="MIRROR_NOT_ALLOWED",
+                "Mirror is not an approved candidate.", code="MIRROR_NOT_ALLOWED"
             )
-        if degraded or upstream_status == 429:
-            return _next_mirror(current_mirror)
-        return current_mirror
+        return (
+            _next_mirror(current_mirror)
+            if degraded or upstream_status == 429
+            else current_mirror
+        )
+
+    def _record(self, tenant, actor, ident, action, **data):
+        self._db.emit_cloudevent(
+            tenant_id=tenant,
+            event_type=CLOUDEVENT_TYPE,
+            subject=f"hf_shard/{ident}",
+            data={
+                "action": action,
+                "actor_id": actor,
+                "release_authorized": False,
+                **data,
+            },
+        )
 
     def create_shard_job(
         self,
-        tenant_id: str,
-        actor_id: str,
+        tenant_id,
+        actor_id,
         *,
-        repo_id: str,
-        revision: str,
-        shard_filename: str,
-        expected_sha256: str,
-        idempotency_key: str | None = None,
-    ) -> tuple[int, dict[str, Any]]:
-        """Create a tenant-scoped HuggingFace shard download & verification job."""
-        clean_tenant = _validate_identifier(
+        repo_id,
+        revision,
+        shard_filename,
+        expected_sha256,
+        idempotency_key=None,
+    ):
+        tenant = _validate_identifier(
             tenant_id, field_name="tenant_id", code="INVALID_TENANT"
         )
-        clean_actor = _validate_identifier(
+        actor = _validate_identifier(
             actor_id, field_name="actor_id", code="INVALID_ACTOR"
         )
-        self._limiter.consume(clean_tenant)
-
-        clean_repo = _validate_repo_id(repo_id)
-        clean_revision = _validate_revision(revision)
-        clean_filename = _validate_shard_filename(shard_filename)
-        clean_sha256 = _validate_sha256_hex(expected_sha256)
-
-        request_payload = {
-            "repo_id": clean_repo,
-            "revision": clean_revision,
-            "shard_filename": clean_filename,
-            "expected_sha256": clean_sha256,
-        }
-        hit = self._db.check_idempotency(
-            tenant_id=clean_tenant,
-            feature_id=FEATURE_ID,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
+        self._limiter.consume(tenant)
+        repo = _validate_repo_id(repo_id)
+        rev = _validate_revision(revision)
+        name = _validate_shard_filename(shard_filename)
+        expected = _validate_sha256_hex(expected_sha256)
+        fp = dict(
+            actor_id=actor,
+            repo_id=repo,
+            revision=rev,
+            shard_filename=name,
+            expected_sha256=expected,
         )
-        if hit is not None:
-            return hit.status, hit.body
-
-        job_id = f"hf_{secrets.token_hex(8)}"
+        ident = "hf_" + secrets.token_hex(8)
         now = utc_now_iso()
-        degraded = self._breaker.is_degraded(clean_tenant)
-        active_mirror = MIRROR_ALLOWLIST[1] if degraded else MIRROR_ALLOWLIST[0]
-        failover_count = 1 if degraded else 0
-
-        self._db.conn.execute(
-            """
-            INSERT INTO svd_b1_hf_shards (
-                job_id, tenant_id, repo_id, revision, shard_filename,
-                expected_sha256, verified_sha256, active_mirror, failover_count,
-                status, version, deleted, created_at, updated_at
+        with self._db.transaction() as conn:
+            replay = self._db.check_idempotency(
+                tenant_id=tenant,
+                feature_id=FEATURE_ID,
+                idempotency_key=idempotency_key,
+                request_payload=fp,
             )
-            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 'queued', 1, 0, ?, ?)
-            """,
-            (
-                job_id,
-                clean_tenant,
-                clean_repo,
-                clean_revision,
-                clean_filename,
-                clean_sha256,
-                active_mirror,
-                failover_count,
-                now,
-                now,
-            ),
-        )
-        self._db.conn.commit()
+            if replay:
+                row = self._find(conn, tenant, replay.body["job_id"], actor)
+                if row["version"] != replay.body["version"]:
+                    raise DomainValidationError("Original receipt is superseded.")
+                return replay.status, replay.body
+            mirror = self.select_mirror(tenant)
+            count = int(mirror != MIRROR_ALLOWLIST[0])
+            conn.execute(
+                "INSERT INTO svd_b1_hf_shards (job_id,tenant_id,repo_id,revision,shard_filename,expected_sha256,verified_sha256,active_mirror,failover_count,status,version,deleted,created_at,updated_at) VALUES (?,?,?,?,?,?,NULL,?,?,'queued',1,0,?,?)",
+                (ident, tenant, repo, rev, name, expected, mirror, count, now, now),
+            )
+            conn.execute(
+                "INSERT INTO svd_b1_f44_shard_evidence (tenant_id,job_id,actor_id) VALUES (?,?,?)",
+                (tenant, ident, actor),
+            )
+            self._db.append_usage_ledger(
+                tenant_id=tenant,
+                feature_id=FEATURE_ID,
+                resource_id=ident,
+                actor_id=actor,
+                units_consumed=0,
+            )
+            self._record(tenant, actor, ident, "shard_job_created")
+            doc = _row_to_dict(self._find(conn, tenant, ident, actor))
+            self._db.save_idempotency(
+                tenant_id=tenant,
+                feature_id=FEATURE_ID,
+                idempotency_key=idempotency_key,
+                request_payload=fp,
+                response_status=201,
+                response_body=doc,
+            )
+            return 201, doc
 
-        self._db.append_usage_ledger(
-            tenant_id=clean_tenant,
-            feature_id=FEATURE_ID,
-            resource_id=job_id,
-            actor_id=clean_actor,
-            bytes_transferred=0,
-            bytes_saved=0,
-            units_consumed=1,
-        )
+    def list_shard_jobs(self, tenant_id, actor_id=None):
+        with self._db.transaction() as conn:
+            sql = SELECT + " WHERE s.tenant_id=? AND s.deleted=0"
+            params = [tenant_id]
+            if actor_id is not None:
+                sql += " AND e.actor_id=?"
+                params.append(actor_id)
+            return [
+                _row_to_dict(row)
+                for row in conn.execute(
+                    sql + " ORDER BY s.created_at DESC,s.job_id LIMIT 256", params
+                )
+            ]
 
-        self._db.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=CLOUDEVENT_TYPE,
-            subject=f"hf_shard/{job_id}",
-            data={
-                "action": "shard_job_created",
-                "job_id": job_id,
-                "actor_id": clean_actor,
-                "repo_id": clean_repo,
-                "revision": clean_revision,
-                "shard_filename": clean_filename,
-                "expected_sha256": clean_sha256,
-                "active_mirror": active_mirror,
-                "failover_count": failover_count,
-                "status": "queued",
-                "version": 1,
-                "request_fingerprint": sha256_hex(
-                    f"{clean_repo}@{clean_revision}:{clean_filename}"
-                ),
-            },
-        )
+    def get_shard_job(self, tenant_id, job_id, actor_id=None):
+        with self._db.transaction() as conn:
+            return _row_to_dict(self._find(conn, tenant_id, job_id, actor_id))
 
-        result = self.get_shard_job(clean_tenant, job_id)
-        self._db.save_idempotency(
-            tenant_id=clean_tenant,
-            feature_id=FEATURE_ID,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-            response_status=201,
-            response_body=result,
-        )
-        return 201, result
-
-    def list_shard_jobs(self, tenant_id: str) -> list[dict[str, Any]]:
-        """List all active (non-deleted) shard jobs for a tenant."""
-        clean_tenant = _validate_identifier(
-            tenant_id, field_name="tenant_id", code="INVALID_TENANT"
-        )
-        rows = self._db.conn.execute(
-            """
-            SELECT job_id, tenant_id, repo_id, revision, shard_filename,
-                   expected_sha256, verified_sha256, active_mirror, failover_count,
-                   status, version, deleted, created_at, updated_at
-            FROM svd_b1_hf_shards
-            WHERE tenant_id = ? AND deleted = 0
-            ORDER BY created_at DESC, job_id ASC
-            """,
-            (clean_tenant,),
-        ).fetchall()
-        return [_row_to_dict(row) for row in rows]
-
-    def get_shard_job(self, tenant_id: str, job_id: str) -> dict[str, Any]:
-        """Fetch a single active shard job scoped to the tenant."""
-        clean_tenant = _validate_identifier(
-            tenant_id, field_name="tenant_id", code="INVALID_TENANT"
-        )
-        clean_job_id = _validate_identifier(
-            job_id, field_name="job_id", code="INVALID_JOB_ID"
-        )
-        return _row_to_dict(self._fetch_active_row(clean_tenant, clean_job_id))
+    def _commit_digest(
+        self,
+        tenant,
+        actor,
+        ident,
+        expected_version,
+        digest,
+        size,
+        source,
+        structure_checked,
+    ):
+        with self._db.transaction() as conn:
+            row = self._find(conn, tenant, ident, actor)
+            self._version(row, expected_version)
+            if row["status"] not in {"queued", "corrupted", "mirror_review"}:
+                raise DomainValidationError(
+                    "Shard is terminal.", code="INVALID_STATE_TRANSITION"
+                )
+            valid = hmac.compare_digest(row["expected_sha256"], digest)
+            status = "verified_held" if valid else "corrupted"
+            conn.execute(
+                "UPDATE svd_b1_hf_shards SET status=?,verified_sha256=?,version=version+1,updated_at=? WHERE tenant_id=? AND job_id=?",
+                (status, digest if valid else None, utc_now_iso(), tenant, ident),
+            )
+            conn.execute(
+                "UPDATE svd_b1_f44_shard_evidence SET byte_count=?,evidence_source=?,safetensors_structure_checked=? WHERE tenant_id=? AND job_id=?",
+                (size, source, int(structure_checked and valid), tenant, ident),
+            )
+            if valid:
+                self._db.append_usage_ledger(
+                    tenant_id=tenant,
+                    feature_id=FEATURE_ID,
+                    resource_id=ident,
+                    actor_id=actor,
+                    bytes_transferred=0,
+                    units_consumed=0,
+                )
+            self._record(
+                tenant,
+                actor,
+                ident,
+                "shard_verified" if valid else "shard_corrupted",
+                local_byte_count=size,
+                status=status,
+            )
+            doc = _row_to_dict(self._find(conn, tenant, ident, actor))
+        if not valid:
+            raise DomainValidationError(
+                "Weight SHA-256 mismatch.", code="WEIGHT_HASH_MISMATCH"
+            )
+        return doc
 
     def verify_and_complete_shard(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        job_id: str,
-        *,
-        payload_bytes: bytes,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        """Verify downloaded shard bytes with SHA-256 and transition to verified or corrupted."""
-        clean_tenant = _validate_identifier(
-            tenant_id, field_name="tenant_id", code="INVALID_TENANT"
-        )
-        clean_actor = _validate_identifier(
-            actor_id, field_name="actor_id", code="INVALID_ACTOR"
-        )
-        clean_job_id = _validate_identifier(
-            job_id, field_name="job_id", code="INVALID_JOB_ID"
-        )
-        clean_version = _validate_expected_version(expected_version)
-        if not isinstance(payload_bytes, (bytes, bytearray)):
-            raise DomainValidationError(
-                "payload_bytes must be a bytes-like object.",
-                code="INVALID_PAYLOAD",
-            )
-        raw_bytes = bytes(payload_bytes)
-
-        self._limiter.consume(clean_tenant)
-        row = self._fetch_active_row(clean_tenant, clean_job_id)
-        current_version = int(row["version"])
-        if current_version != clean_version:
-            raise OptimisticLockError(
-                f"Version conflict for shard job '{clean_job_id}': "
-                f"expected {clean_version}, found {current_version}.",
-                current_version=current_version,
-            )
-
-        computed_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-        expected_sha256 = str(row["expected_sha256"])
-        now = utc_now_iso()
-        new_version = current_version + 1
-
-        if not hmac.compare_digest(computed_sha256, expected_sha256):
-            cur = self._db.conn.execute(
-                """
-                UPDATE svd_b1_hf_shards
-                SET status = 'corrupted',
-                    verified_sha256 = NULL,
-                    version = ?,
-                    updated_at = ?
-                WHERE tenant_id = ? AND job_id = ? AND deleted = 0 AND version = ?
-                """,
-                (new_version, now, clean_tenant, clean_job_id, clean_version),
-            )
-            if cur.rowcount != 1:
-                latest = self._fetch_active_row(clean_tenant, clean_job_id)
-                raise OptimisticLockError(
-                    f"Concurrent modification detected for shard job '{clean_job_id}'.",
-                    current_version=int(latest["version"]),
-                )
-            self._db.conn.commit()
-            self._db.emit_cloudevent(
-                tenant_id=clean_tenant,
-                event_type=CLOUDEVENT_TYPE,
-                subject=f"hf_shard/{clean_job_id}",
-                data={
-                    "action": "shard_corrupted",
-                    "job_id": clean_job_id,
-                    "actor_id": clean_actor,
-                    "expected_sha256": expected_sha256,
-                    "computed_sha256": computed_sha256,
-                    "active_mirror": str(row["active_mirror"]),
-                    "status": "corrupted",
-                    "version": new_version,
-                },
-            )
-            raise DomainValidationError(
-                f"Weight SHA-256 mismatch for shard job '{clean_job_id}'.",
-                code="WEIGHT_HASH_MISMATCH",
-            )
-
-        cur = self._db.conn.execute(
-            """
-            UPDATE svd_b1_hf_shards
-            SET status = 'verified',
-                verified_sha256 = ?,
-                version = ?,
-                updated_at = ?
-            WHERE tenant_id = ? AND job_id = ? AND deleted = 0 AND version = ?
-            """,
-            (
-                computed_sha256,
-                new_version,
-                now,
-                clean_tenant,
-                clean_job_id,
-                clean_version,
-            ),
-        )
-        if cur.rowcount != 1:
-            latest = self._fetch_active_row(clean_tenant, clean_job_id)
-            raise OptimisticLockError(
-                f"Concurrent modification detected for shard job '{clean_job_id}'.",
-                current_version=int(latest["version"]),
-            )
-        self._db.conn.commit()
-        self._breaker.record_success(clean_tenant)
-
-        self._db.append_usage_ledger(
-            tenant_id=clean_tenant,
-            feature_id=FEATURE_ID,
-            resource_id=clean_job_id,
-            actor_id=clean_actor,
-            bytes_transferred=len(raw_bytes),
-            bytes_saved=0,
-            units_consumed=1,
-        )
-
-        self._db.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=CLOUDEVENT_TYPE,
-            subject=f"hf_shard/{clean_job_id}",
-            data={
-                "action": "shard_verified",
-                "job_id": clean_job_id,
-                "actor_id": clean_actor,
-                "verified_sha256": computed_sha256,
-                "bytes_transferred": len(raw_bytes),
-                "active_mirror": str(row["active_mirror"]),
-                "status": "verified",
-                "version": new_version,
-            },
-        )
-        return self.get_shard_job(clean_tenant, clean_job_id)
-
-    def trigger_mirror_failover(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        job_id: str,
-        *,
-        reason: str,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        """Rotate active_mirror to the next allowlisted mirror and record circuit-breaker failure."""
-        clean_tenant = _validate_identifier(
-            tenant_id, field_name="tenant_id", code="INVALID_TENANT"
-        )
-        clean_actor = _validate_identifier(
-            actor_id, field_name="actor_id", code="INVALID_ACTOR"
-        )
-        clean_job_id = _validate_identifier(
-            job_id, field_name="job_id", code="INVALID_JOB_ID"
-        )
-        clean_version = _validate_expected_version(expected_version)
+        self, tenant_id, actor_id, job_id, *, payload_bytes, expected_version
+    ):
         if (
-            not isinstance(reason, str)
-            or not reason.strip()
-            or len(reason.strip()) > 256
+            not isinstance(payload_bytes, bytes)
+            or not 0 < len(payload_bytes) <= 64 * 1024 * 1024
         ):
             raise DomainValidationError(
-                "reason must be a non-empty string up to 256 characters.",
-                code="INVALID_FAILOVER_REASON",
+                "Invalid bounded local payload.", code="INVALID_PAYLOAD"
             )
-        clean_reason = reason.strip()
+        self._limiter.consume(tenant_id)
+        return self._commit_digest(
+            tenant_id,
+            actor_id,
+            job_id,
+            expected_version,
+            hashlib.sha256(payload_bytes).hexdigest(),
+            len(payload_bytes),
+            "inline_local",
+            False,
+        )
 
-        self._limiter.consume(clean_tenant)
-        row = self._fetch_active_row(clean_tenant, clean_job_id)
-        current_version = int(row["version"])
-        if current_version != clean_version:
-            raise OptimisticLockError(
-                f"Version conflict for shard job '{clean_job_id}': "
-                f"expected {clean_version}, found {current_version}.",
-                current_version=current_version,
-            )
-        if str(row["status"]) == "verified":
+    def verify_local_file(self, tenant_id, actor_id, job_id, *, path, expected_version):
+        from core.prod_batch1.f44_local_file import inspect_local_shard
+
+        self._limiter.consume(tenant_id)
+        before = self.get_shard_job(tenant_id, job_id, actor_id)
+        self._version(before, expected_version)
+        if before["status"] not in {"queued", "corrupted", "mirror_review"}:
+            raise DomainValidationError("Shard is terminal.")
+        digest, size, structure = inspect_local_shard(
+            path, safetensors=before["shard_filename"].lower().endswith(".safetensors")
+        )
+        return self._commit_digest(
+            tenant_id,
+            actor_id,
+            job_id,
+            expected_version,
+            digest,
+            size,
+            "selected_local_file",
+            structure,
+        )
+
+    def trigger_mirror_failover(
+        self, tenant_id, actor_id, job_id, *, reason, expected_version
+    ):
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 256:
             raise DomainValidationError(
-                f"Shard job '{clean_job_id}' is already verified and cannot failover.",
-                code="INVALID_STATE_TRANSITION",
+                "Invalid review reason.", code="INVALID_FAILOVER_REASON"
             )
-
-        previous_mirror = str(row["active_mirror"])
-        next_mirror = _next_mirror(previous_mirror)
-        new_failover_count = int(row["failover_count"]) + 1
-        new_version = current_version + 1
-        now = utc_now_iso()
-
-        cur = self._db.conn.execute(
-            """
-            UPDATE svd_b1_hf_shards
-            SET active_mirror = ?,
-                failover_count = ?,
-                status = 'failover_retrying',
-                version = ?,
-                updated_at = ?
-            WHERE tenant_id = ? AND job_id = ? AND deleted = 0 AND version = ?
-            """,
-            (
-                next_mirror,
-                new_failover_count,
-                new_version,
-                now,
-                clean_tenant,
-                clean_job_id,
-                clean_version,
-            ),
-        )
-        if cur.rowcount != 1:
-            latest = self._fetch_active_row(clean_tenant, clean_job_id)
-            raise OptimisticLockError(
-                f"Concurrent modification detected for shard job '{clean_job_id}'.",
-                current_version=int(latest["version"]),
+        self._limiter.consume(tenant_id)
+        with self._db.transaction() as conn:
+            row = self._find(conn, tenant_id, job_id, actor_id)
+            self._version(row, expected_version)
+            if (
+                row["status"] not in {"queued", "corrupted", "mirror_review"}
+                or row["failover_count"] >= 8
+            ):
+                raise DomainValidationError(
+                    "Mirror review unavailable.", code="INVALID_STATE_TRANSITION"
+                )
+            mirror = _next_mirror(row["active_mirror"])
+            conn.execute(
+                "UPDATE svd_b1_hf_shards SET active_mirror=?,failover_count=failover_count+1,status='mirror_review',version=version+1,updated_at=? WHERE tenant_id=? AND job_id=?",
+                (mirror, utc_now_iso(), tenant_id, job_id),
             )
-        self._db.conn.commit()
+            self._record(tenant_id, actor_id, job_id, "mirror_candidate_reviewed")
+            doc = _row_to_dict(self._find(conn, tenant_id, job_id, actor_id))
+        self._breaker.record_failure(tenant_id)
+        return doc
 
-        circuit_opened = self._breaker.record_failure(clean_tenant)
-
-        self._db.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=CLOUDEVENT_TYPE,
-            subject=f"hf_shard/{clean_job_id}",
-            data={
-                "action": "mirror_failover",
-                "job_id": clean_job_id,
-                "actor_id": clean_actor,
-                "previous_mirror": previous_mirror,
-                "active_mirror": next_mirror,
-                "failover_count": new_failover_count,
-                "reason": clean_reason,
-                "circuit_opened": circuit_opened,
-                "status": "failover_retrying",
-                "version": new_version,
-            },
-        )
-        return self.get_shard_job(clean_tenant, clean_job_id)
-
-    def delete_shard_job(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        job_id: str,
-        *,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        """Soft-delete a shard job with optimistic locking without refunding usage ledger."""
-        clean_tenant = _validate_identifier(
-            tenant_id, field_name="tenant_id", code="INVALID_TENANT"
-        )
-        clean_actor = _validate_identifier(
-            actor_id, field_name="actor_id", code="INVALID_ACTOR"
-        )
-        clean_job_id = _validate_identifier(
-            job_id, field_name="job_id", code="INVALID_JOB_ID"
-        )
-        clean_version = _validate_expected_version(expected_version)
-
-        self._limiter.consume(clean_tenant)
-        row = self._fetch_active_row(clean_tenant, clean_job_id)
-        current_version = int(row["version"])
-        if current_version != clean_version:
-            raise OptimisticLockError(
-                f"Version conflict for shard job '{clean_job_id}': "
-                f"expected {clean_version}, found {current_version}.",
-                current_version=current_version,
+    def delete_shard_job(self, tenant_id, actor_id, job_id, *, expected_version):
+        self._limiter.consume(tenant_id)
+        with self._db.transaction() as conn:
+            row = self._find(conn, tenant_id, job_id, actor_id)
+            self._version(row, expected_version)
+            now = utc_now_iso()
+            conn.execute(
+                "UPDATE svd_b1_hf_shards SET deleted=1,status='deleted',version=version+1,updated_at=? WHERE tenant_id=? AND job_id=?",
+                (now, tenant_id, job_id),
             )
-
-        new_version = current_version + 1
-        now = utc_now_iso()
-        cur = self._db.conn.execute(
-            """
-            UPDATE svd_b1_hf_shards
-            SET deleted = 1,
-                status = 'deleted',
-                version = ?,
-                updated_at = ?
-            WHERE tenant_id = ? AND job_id = ? AND deleted = 0 AND version = ?
-            """,
-            (new_version, now, clean_tenant, clean_job_id, clean_version),
-        )
-        if cur.rowcount != 1:
-            latest = self._fetch_active_row(clean_tenant, clean_job_id)
-            raise OptimisticLockError(
-                f"Concurrent modification detected for shard job '{clean_job_id}'.",
-                current_version=int(latest["version"]),
-            )
-        self._db.conn.commit()
-
-        self._db.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=CLOUDEVENT_TYPE,
-            subject=f"hf_shard/{clean_job_id}",
-            data={
-                "action": "shard_job_deleted",
-                "job_id": clean_job_id,
-                "actor_id": clean_actor,
+            self._record(tenant_id, actor_id, job_id, "shard_job_deleted")
+            return {
+                "job_id": job_id,
+                "tenant_id": tenant_id,
                 "status": "deleted",
-                "version": new_version,
-            },
-        )
-        return {
-            "job_id": clean_job_id,
-            "tenant_id": clean_tenant,
-            "status": "deleted",
-            "deleted": True,
-            "version": new_version,
-            "updated_at": now,
-        }
+                "deleted": True,
+                "version": expected_version + 1,
+                "updated_at": now,
+            }

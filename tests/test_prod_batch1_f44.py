@@ -88,14 +88,14 @@ def test_create_list_get_and_verify_shard_success(tmp_path: Path) -> None:
             payload_bytes=payload,
             expected_version=1,
         )
-        assert verified["status"] == "verified"
+        assert verified["status"] == "verified_held"
         assert verified["verified_sha256"] == expected_hash
         assert verified["version"] == 2
 
         usage = db.sum_usage_ledger(tenant_id="tenant-alpha", feature_id=FEATURE_ID)
         assert usage["entries"] == 2
-        assert usage["units_consumed"] == 2
-        assert usage["bytes_transferred"] == len(payload)
+        assert usage["units_consumed"] == 0
+        assert usage["bytes_transferred"] == 0
 
         events = db.list_cloudevents(
             tenant_id="tenant-alpha", event_type=CLOUDEVENT_TYPE
@@ -226,7 +226,7 @@ def test_mirror_failover_on_429_and_circuit_breaker_degradation(tmp_path: Path) 
         assert f1["active_mirror"] == "https://hf-mirror.com"
         assert f1["failover_count"] == 1
         assert f1["version"] == 2
-        assert f1["status"] == "failover_retrying"
+        assert f1["status"] == "mirror_review"
         assert not breaker.is_degraded("tenant-alpha")
 
         f2 = svc.trigger_mirror_failover(
@@ -442,6 +442,6 @@ def test_soft_delete_preserves_immutable_usage_ledger(tmp_path: Path) -> None:
         )
         assert usage_after == usage_before
         assert usage_after["entries"] == 2
-        assert usage_after["bytes_transferred"] == len(payload)
+        assert usage_after["bytes_transferred"] == 0
     finally:
         db.close()
