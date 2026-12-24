@@ -1,0 +1,45 @@
+# Engineering Verification Standard
+
+Every pull request and production batch in `Planeshiffhter/supervideodownloader` MUST pass all 4 vertical layers and all automated local/CI gates with **zero errors, zero warnings, and zero skipped tests**.
+
+## 1. Local & CI Baseline Commands
+
+```bash
+# 1. Formatter check (zero diffs)
+ruff format --check .
+
+# 2. Linter check (zero errors, zero warnings)
+ruff check .
+
+# 3. Policy & PR evidence validator unit tests
+node --test scripts/ci/verify-pr-evidence.test.mjs
+
+# 4. Pytest suite with strict warnings-as-errors & JSON report output
+QT_QPA_PLATFORM=offscreen uv run --no-sync python scripts/ci/run_pytest_json.py \
+  --report /tmp/pytest-report.json \
+  tests/test_prod_auth_guard.py <batch_test_files>
+
+# 5. Fail-closed PR evidence & test-report gate
+node scripts/ci/verify-pr-evidence.mjs \
+  --test-report /tmp/pytest-report.json \
+  --diff /tmp/pr.diff
+
+# 6. Git hygiene check
+git diff --check
+```
+
+## 2. Exact 4-Layer 100% Completion Checklist
+
+1. **Layer 1 — Real Persistence & Migrations:** Normalized SQLite/SQL `IF NOT EXISTS` DDL migration in `db/migrations/` + live SQL repository classes using parameterized queries (`sqlite3` WAL mode). Zero volatile in-memory `dict`/`list` runtime adapters in production routes.
+2. **Layer 2 — Complete Domain Logic & Real Cryptography:** Standard library/OpenSSL cryptography only (`HMAC-SHA256`, `SHA-256`, `PBKDF2-HMAC`, `hmac.compare_digest`, verified JWT/OIDC). Zero FNV-1a, MD5, or toy hashes. Per-tenant composite isolation, sliding-window circuit breakers (5 fails / 30s), adaptive token-bucket rate limiters (`429`), `Idempotency-Key` deduplication, optimistic locking (`409`), immutable usage ledgers, cascading deletes, DAG cycle checks, and CloudEvents 1.0 envelopes.
+3. **Layer 3 — Real Auth, Validated Env Secrets & Dedicated Routes:** Every production route MUST wire through `app/services/prod_auth_guard.py` (DB SHA-256 API key `lookup_hash` + verified HMAC session tokens + validated env signing/encryption secrets). Never trust raw `x-tenant-id`, `x-actor-id`, `x-actor-roles`, or `x-actor-permissions`. Ship 1 dedicated schema-validated REST route per feature plus exact roadmap slug alias routes.
+4. **Layer 4 — Mounted Interactive UI & Positive/Negative Regression Tests:** Mount interactive CRUD UI controls wired via authenticated `fetch()` (loading, empty, error, degraded, success states) plus positive and negative tests proving `400`, `401`, `403`, `409`, `429`, `200`, and `201` responses.
+
+## 3. Master Tracker Safety Rule
+
+Never write `Closes #1`, `Fixes #1`, `Resolves #1`, `Closes #2`, `Fixes #2`, or `Resolves #2` in commit messages or PR bodies. Always reference master tracking issues using:
+
+```text
+Part of #1 (R13-FXX)
+Part of #2 (R13-FXX, R13-FYY)
+```
