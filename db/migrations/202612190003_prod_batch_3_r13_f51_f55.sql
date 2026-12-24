@@ -277,3 +277,18 @@ CREATE TABLE IF NOT EXISTS svd_b3_f53_receipts (
     byte_length INTEGER NOT NULL,
     UNIQUE(policy_id, request_key)
 );
+
+-- F54 newly provisioned owner-bound held upload chunks, no legacy file authority.
+CREATE TABLE IF NOT EXISTS svd_b3_f54_owners (
+    upload_id TEXT PRIMARY KEY REFERENCES svd_b3_tus_uploads(upload_id) ON DELETE CASCADE,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    expected_sha256 TEXT
+);
+CREATE TABLE IF NOT EXISTS svd_b3_f54_payloads (
+    chunk_id TEXT PRIMARY KEY REFERENCES svd_b3_tus_chunks(chunk_id) ON DELETE CASCADE,
+    upload_id TEXT NOT NULL REFERENCES svd_b3_tus_uploads(upload_id) ON DELETE CASCADE,
+    byte_offset INTEGER NOT NULL,
+    payload BLOB NOT NULL,
+    UNIQUE(upload_id, byte_offset)
+);
