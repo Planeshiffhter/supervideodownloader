@@ -474,3 +474,17 @@ def test_requesting_uninstalled_f51_is_not_a_health_only_fallback(
     assert "requires a build containing the F51 feature" in result.err
     assert result.out == ""
     assert not database.exists()
+
+
+def test_requesting_uninstalled_f52_is_not_a_health_only_fallback(
+    tmp_path, monkeypatch, capsys
+):
+    from core.prod_platform.__main__ import main
+
+    monkeypatch.setitem(sys.modules, "core.prod_batch3.f52_runtime", None)
+    database = tmp_path / "uninstalled-f52.db"
+    assert main(["serve", "--database", str(database), "--f52-review"]) == 1
+    result = capsys.readouterr()
+    assert "requires a build containing the F52 feature" in result.err
+    assert result.out == ""
+    assert not database.exists()

@@ -246,3 +246,19 @@ CREATE TABLE IF NOT EXISTS svd_b3_f51_policy_reviews (
     created_at TEXT NOT NULL,
     UNIQUE(tenant_id, actor_id, request_key)
 );
+
+-- F52 newly provisioned private intake, legacy portals are not authorized.
+CREATE TABLE IF NOT EXISTS svd_b3_f52_owners (
+    portal_id TEXT PRIMARY KEY REFERENCES svd_b3_portals(portal_id) ON DELETE CASCADE,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    portal_slug TEXT NOT NULL,
+    UNIQUE(tenant_id, actor_id, portal_slug)
+);
+CREATE TABLE IF NOT EXISTS svd_b3_f52_held (
+    upload_id TEXT PRIMARY KEY REFERENCES svd_b3_portal_uploads(upload_record_id) ON DELETE CASCADE,
+    portal_id TEXT NOT NULL REFERENCES svd_b3_portals(portal_id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    payload BLOB,
+    UNIQUE(portal_id, filename)
+);
