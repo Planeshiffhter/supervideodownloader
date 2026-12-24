@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -54,6 +53,7 @@ def test_multi_chunk_tus_resume_assembles_exact_file_and_sha256(
             object_key="media/2026/episode01.mp4",
             upload_length=len(full_payload),
             presign_ttl_seconds=600,
+            expected_sha256=expected_sha256,
         )
         assert status == 201
         assert created["tus_version"] == TUS_RESUMABLE_VERSION
@@ -63,9 +63,8 @@ def test_multi_chunk_tus_resume_assembles_exact_file_and_sha256(
         assert created["version"] == 1
 
         upload_id = created["upload_id"]
-        disk_path = svc.get_assembled_file_path("tenant-alpha", upload_id)
-        assert disk_path.exists()
-        assert disk_path.read_bytes() == b""
+        with pytest.raises(DomainValidationError):
+            svc.get_assembled_file_path("tenant-alpha", upload_id, actor_id="actor-1")
 
         res1 = svc.append_chunk(
             "tenant-alpha",
@@ -104,14 +103,22 @@ def test_multi_chunk_tus_resume_assembles_exact_file_and_sha256(
             expected_version=3,
         )
         assert res3["upload_offset"] == len(full_payload)
-        assert res3["status"] == "completed"
+        assert res3["status"] == "verified_held"
         assert res3["final_sha256_hex"] == expected_sha256
         assert res3["version"] == 4
 
-        assert disk_path.read_bytes() == full_payload
-        assert len(svc.list_uploads("tenant-alpha")) == 1
+        rows = db.conn.execute(
+            "SELECT payload FROM svd_b3_f54_payloads WHERE upload_id=? ORDER BY byte_offset",
+            (upload_id,),
+        )
+        assert b"".join(r["payload"] for r in rows) == full_payload
+        assert svc.verify_upload("tenant-alpha", "actor-1", upload_id)[
+            "expected_digest_matches"
+        ]
+        assert not res3["release_authorized"]
+        assert len(svc.list_uploads("tenant-alpha", "actor-1")) == 1
 
-        chunks = svc.list_chunks("tenant-alpha", upload_id)
+        chunks = svc.list_chunks("tenant-alpha", upload_id, actor_id="actor-1")
         assert len(chunks) == 3
         assert [c["byte_offset"] for c in chunks] == [
             0,
@@ -120,14 +127,14 @@ def test_multi_chunk_tus_resume_assembles_exact_file_and_sha256(
         ]
 
         usage = db.sum_usage_ledger(tenant_id="tenant-alpha", feature_id=FEATURE_ID)
-        assert usage["bytes_transferred"] == len(full_payload)
-        assert usage["units_consumed"] == 4
+        assert usage["bytes_transferred"] == 0
+        assert usage["units_consumed"] == 0
 
         events = db.list_cloudevents(tenant_id="tenant-alpha")
         assert len(events) == 4
         assert all(e["type"] == EVENT_TYPE for e in events)
         actions = {e["data"]["action"] for e in events}
-        assert actions == {"upload_created", "chunk_appended", "upload_completed"}
+        assert actions == {"upload_created", "chunk_appended", "upload_held"}
 
         with pytest.raises(DomainValidationError) as exc_done:
             svc.append_chunk(
@@ -199,9 +206,7 @@ def test_tus_offset_mismatch_overflow_and_empty_chunk_rejected(tmp_path: Path) -
         db.close()
 
 
-def test_presigned_url_generation_verification_expiry_and_tamper(
-    tmp_path: Path,
-) -> None:
+def test_unconfigured_provider_does_not_issue_or_verify_capability(tmp_path):
     db, svc = _make_service(tmp_path)
     try:
         _, created = svc.create_upload(
@@ -209,93 +214,22 @@ def test_presigned_url_generation_verification_expiry_and_tamper(
             "actor-1",
             object_key="exports/final_cut.mov",
             upload_length=1024,
-            presign_ttl_seconds=300,
         )
-        upload_id = created["upload_id"]
-
-        base_epoch = 1_760_000_000
-        signed = svc.generate_presigned_url(
-            "tenant-a",
-            "actor-1",
-            upload_id,
-            method="PATCH",
-            ttl_seconds=120,
-            now_epoch=base_epoch,
-        )
-        assert signed["upload_id"] == upload_id
-        assert signed["method"] == "PATCH"
-        assert signed["expires_epoch"] == base_epoch + 120
-        assert (
-            signed["scope"]
-            == f"tenant-a|{upload_id}|exports/final_cut.mov|PATCH|{base_epoch + 120}"
-        )
-
-        parsed = urlparse(signed["presigned_url"])
-        qs = parse_qs(parsed.query)
-        assert qs["X-SVD-Expires"] == [str(base_epoch + 120)]
-        assert qs["X-SVD-Method"] == ["PATCH"]
-        assert qs["X-SVD-Signature"] == [signed["signature_hmac"]]
-
-        verified = svc.verify_presigned_url(
-            "tenant-a",
-            upload_id,
-            method="PATCH",
-            expires_epoch=signed["expires_epoch"],
-            signature_hmac=signed["signature_hmac"],
-            now_epoch=base_epoch + 60,
-        )
-        assert verified == {
-            "verified": True,
-            "upload_id": upload_id,
-            "method": "PATCH",
-            "expires_epoch": base_epoch + 120,
-        }
-
-        with pytest.raises(DomainValidationError) as exc_expired:
+        uid = created["upload_id"]
+        for method in ("GET", "PUT", "PATCH", "DELETE"):
+            with pytest.raises(DomainValidationError) as issue:
+                svc.generate_presigned_url("tenant-a", "actor-1", uid, method=method)
+            assert issue.value.code == "PRESIGN_UNAVAILABLE"
+        with pytest.raises(DomainValidationError) as verify:
             svc.verify_presigned_url(
                 "tenant-a",
-                upload_id,
-                method="PATCH",
-                expires_epoch=signed["expires_epoch"],
-                signature_hmac=signed["signature_hmac"],
-                now_epoch=base_epoch + 121,
+                uid,
+                actor_id="actor-1",
+                method="PUT",
+                expires_epoch=1,
+                signature_hmac="fixture",
             )
-        assert exc_expired.value.code == "PRESIGN_EXPIRED"
-
-        tampered_sig = ("0" if signed["signature_hmac"][0] != "0" else "1") + signed[
-            "signature_hmac"
-        ][1:]
-        with pytest.raises(DomainValidationError) as exc_tampered:
-            svc.verify_presigned_url(
-                "tenant-a",
-                upload_id,
-                method="PATCH",
-                expires_epoch=signed["expires_epoch"],
-                signature_hmac=tampered_sig,
-                now_epoch=base_epoch + 10,
-            )
-        assert exc_tampered.value.code == "PRESIGN_INVALID_SIGNATURE"
-
-        with pytest.raises(DomainValidationError) as exc_method_swap:
-            svc.verify_presigned_url(
-                "tenant-a",
-                upload_id,
-                method="GET",
-                expires_epoch=signed["expires_epoch"],
-                signature_hmac=signed["signature_hmac"],
-                now_epoch=base_epoch + 10,
-            )
-        assert exc_method_swap.value.code == "PRESIGN_INVALID_SIGNATURE"
-
-        with pytest.raises(DomainValidationError) as exc_bad_method:
-            svc.generate_presigned_url(
-                "tenant-a",
-                "actor-1",
-                upload_id,
-                method="DELETE",
-                now_epoch=base_epoch,
-            )
-        assert exc_bad_method.value.code == "PRESIGN_INVALID_METHOD"
+        assert verify.value.code == "PRESIGN_UNAVAILABLE"
     finally:
         db.close()
 
@@ -362,7 +296,7 @@ def test_idempotency_replay_and_conflict(tmp_path: Path) -> None:
         assert s1 == 201
         assert s2 == 201
         assert body1["upload_id"] == body2["upload_id"]
-        assert len(svc.list_uploads("tenant-a")) == 1
+        assert len(svc.list_uploads("tenant-a", "actor-1")) == 1
 
         with pytest.raises(DomainValidationError) as exc_conflict:
             svc.create_upload(
@@ -430,22 +364,14 @@ def test_cross_tenant_isolation(tmp_path: Path) -> None:
             upload_length=16,
         )
         upload_id = created["upload_id"]
-        signed = svc.generate_presigned_url(
-            "tenant-a",
-            "actor-a",
-            upload_id,
-            method="PUT",
-            now_epoch=1_760_000_000,
-        )
-
-        assert svc.list_uploads("tenant-b") == []
+        assert svc.list_uploads("tenant-b", "actor-b") == []
 
         with pytest.raises(ResourceNotFoundError):
-            svc.get_upload("tenant-b", upload_id)
+            svc.get_upload("tenant-b", upload_id, actor_id="actor-b")
         with pytest.raises(ResourceNotFoundError):
-            svc.get_assembled_file_path("tenant-b", upload_id)
+            svc.get_assembled_file_path("tenant-b", upload_id, actor_id="actor-b")
         with pytest.raises(ResourceNotFoundError):
-            svc.list_chunks("tenant-b", upload_id)
+            svc.list_chunks("tenant-b", upload_id, actor_id="actor-b")
         with pytest.raises(ResourceNotFoundError):
             svc.append_chunk(
                 "tenant-b",
@@ -462,8 +388,9 @@ def test_cross_tenant_isolation(tmp_path: Path) -> None:
                 "tenant-b",
                 upload_id,
                 method="PUT",
-                expires_epoch=signed["expires_epoch"],
-                signature_hmac=signed["signature_hmac"],
+                expires_epoch=1,
+                signature_hmac="fixture",
+                actor_id="actor-b",
                 now_epoch=1_760_000_010,
             )
         with pytest.raises(ResourceNotFoundError):
@@ -477,7 +404,7 @@ def test_cross_tenant_isolation(tmp_path: Path) -> None:
         db.close()
 
 
-def test_cascading_delete_removes_disk_and_chunks_keeps_usage_ledger(
+def test_cascading_delete_removes_held_chunks_keeps_usage_ledger(
     tmp_path: Path,
 ) -> None:
     db, svc = _make_service(tmp_path)
@@ -489,7 +416,6 @@ def test_cascading_delete_removes_disk_and_chunks_keeps_usage_ledger(
             upload_length=20,
         )
         upload_id = created["upload_id"]
-        disk_path = svc.get_assembled_file_path("tenant-a", upload_id)
 
         svc.append_chunk(
             "tenant-a",
@@ -499,8 +425,11 @@ def test_cascading_delete_removes_disk_and_chunks_keeps_usage_ledger(
             chunk_bytes=b"1234567890",
             expected_version=1,
         )
-        assert disk_path.exists()
-        assert len(svc.list_chunks("tenant-a", upload_id)) == 1
+        assert (
+            db.conn.execute("SELECT COUNT(*) FROM svd_b3_f54_payloads").fetchone()[0]
+            == 1
+        )
+        assert len(svc.list_chunks("tenant-a", upload_id, actor_id="actor-1")) == 1
 
         deleted = svc.delete_upload(
             "tenant-a",
@@ -509,7 +438,10 @@ def test_cascading_delete_removes_disk_and_chunks_keeps_usage_ledger(
             expected_version=2,
         )
         assert deleted == {"deleted": True, "upload_id": upload_id}
-        assert not disk_path.exists()
+        assert (
+            db.conn.execute("SELECT COUNT(*) FROM svd_b3_f54_payloads").fetchone()[0]
+            == 0
+        )
 
         remaining_chunks = db.conn.execute(
             "SELECT COUNT(*) AS cnt FROM svd_b3_tus_chunks WHERE upload_id = ?",
@@ -518,12 +450,12 @@ def test_cascading_delete_removes_disk_and_chunks_keeps_usage_ledger(
         assert int(remaining_chunks["cnt"]) == 0
 
         with pytest.raises(ResourceNotFoundError):
-            svc.get_upload("tenant-a", upload_id)
-        assert svc.list_uploads("tenant-a") == []
+            svc.get_upload("tenant-a", upload_id, actor_id="actor-1")
+        assert svc.list_uploads("tenant-a", "actor-1") == []
 
         usage = db.sum_usage_ledger(tenant_id="tenant-a", feature_id=FEATURE_ID)
-        assert usage["bytes_transferred"] == 10
-        assert usage["units_consumed"] == 2
+        assert usage["bytes_transferred"] == 0
+        assert usage["units_consumed"] == 0
 
         events = db.list_cloudevents(tenant_id="tenant-a")
         assert events[0]["data"]["action"] == "upload_deleted"
