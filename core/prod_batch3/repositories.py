@@ -10,6 +10,8 @@ import json
 import secrets
 import sqlite3
 import time
+import threading
+from contextlib import contextmanager
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -275,15 +277,46 @@ class Batch3SqliteDatabase:
             else self.db_path.parent / f"{self.db_path.stem}_storage"
         )
         self.storage_root.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._transaction = threading.local()
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode = WAL;")
         self.conn.execute("PRAGMA foreign_keys = ON;")
         self.conn.executescript(MIGRATION_PATH.read_text(encoding="utf-8"))
-        self.conn.commit()
+        self._commit_if_unscoped()
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        return getattr(self._transaction, "connection", self._conn)
+
+    @contextmanager
+    def transaction(self):
+        """Atomic writes across ledger, outbox and replay."""
+        if hasattr(self._transaction, "connection"):
+            raise RuntimeError("Nested Batch 3 transactions are not supported.")
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("BEGIN IMMEDIATE")
+            self._transaction.connection = conn
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            finally:
+                del self._transaction.connection
+        finally:
+            conn.close()
+
+    def _commit_if_unscoped(self):
+        if not hasattr(self._transaction, "connection"):
+            self._conn.commit()
 
     def close(self) -> None:
-        self.conn.close()
+        self._conn.close()
 
     def check_idempotency(
         self,
@@ -346,7 +379,7 @@ class Batch3SqliteDatabase:
                 utc_now_iso(),
             ),
         )
-        self.conn.commit()
+        self._commit_if_unscoped()
 
     def append_usage_ledger(
         self,
@@ -379,7 +412,7 @@ class Batch3SqliteDatabase:
                 utc_now_iso(),
             ),
         )
-        self.conn.commit()
+        self._commit_if_unscoped()
         return ledger_id
 
     def sum_usage_ledger(
@@ -445,7 +478,7 @@ class Batch3SqliteDatabase:
                 created_at,
             ),
         )
-        self.conn.commit()
+        self._commit_if_unscoped()
         return {
             "id": event_id,
             "specversion": "1.0",
