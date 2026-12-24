@@ -243,3 +243,24 @@ CREATE TABLE IF NOT EXISTS svd_b2_f46_review_owners (
 );
 CREATE INDEX IF NOT EXISTS idx_b2_f46_review_owner
     ON svd_b2_f46_review_owners(tenant_id, actor_id, swarm_id);
+
+-- F47 local, owner-supplied metadata only; no provider credential adoption.
+CREATE TABLE IF NOT EXISTS svd_b2_f47_local_owners (
+    archive_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    local_limit INTEGER NOT NULL CHECK(local_limit BETWEEN 1 AND 10000),
+    local_permission INTEGER NOT NULL CHECK(local_permission IN (0,1)),
+    FOREIGN KEY(archive_id) REFERENCES svd_b2_oauth_archives(archive_id)
+);
+CREATE INDEX IF NOT EXISTS idx_b2_f47_owner
+    ON svd_b2_f47_local_owners(tenant_id,actor_id,archive_id);
+CREATE TABLE IF NOT EXISTS svd_b2_f47_local_items (
+    archive_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(archive_id,item_id),
+    FOREIGN KEY(archive_id) REFERENCES svd_b2_f47_local_owners(archive_id)
+);

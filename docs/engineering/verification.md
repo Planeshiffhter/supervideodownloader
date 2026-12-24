@@ -645,3 +645,20 @@ HTTP/3 and external release are not proven. No tracker or WebSeed is contacted,
 no automatic tunnel is selected and no network usage/savings are billed.
 The prior unpinned/overridable fetch path is unavailable pending authorized
 transport integration. Legacy rows are not promoted to verified evidence.
+
+### R13-F47 local creator archive metadata review
+
+Compose F47 with this foundation and run `python -m scripts.ci.smoke_f47_foundation`.
+`serve --database PATH --f47-review` mounts admin-only POST/owner GET under
+`/api/v2/supervideodownloader/creator-oauth-archive-importer/archives`.
+Create requests declare platform, channel_id, requested_scope, local_permission
+and local_limit; this is permission for caller-owned local metadata, not
+platform OAuth consent. Owner POST `/{archive}/items` imports bounded item ID/title
+batches with expected_version and Idempotency-Key; GET lists up to 100 sorted
+items with optional after cursor. POST revoke/retire accepts expected_version;
+revocation blocks future imports/replays/listing, retirement deletes item rows
+and redacts cached responses. No provider credentials, video/audio retrieval,
+provider quota claims or outbound API calls are enabled. A provider-registered
+OAuth client, trusted callback, server-side code exchange, account ownership,
+revocation/refresh integration and provider-specific acceptance remain open.
+Legacy token rows are not exposed or adopted.
