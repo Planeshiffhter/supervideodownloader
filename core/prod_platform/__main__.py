@@ -134,6 +134,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Mount local integration evidence review",
     )
+    serve.add_argument(
+        "--f42-review",
+        action="store_true",
+        help="Mount local range receipt and synthetic diagnostic",
+    )
     desktop = commands.add_parser(
         "desktop-review", help="Open native local F39 artifact digest review"
     )
@@ -199,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
                 f37_review=args.f37_review,
                 f38_workspace=args.f38_workspace,
                 f40_review=args.f40_review,
+                f42_review=args.f42_review,
             )
         except (AuthConfigurationError, FeatureUnavailableError) as error:
             print(f"Production serve failed: {error}", file=sys.stderr)
