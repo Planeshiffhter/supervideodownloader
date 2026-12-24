@@ -129,7 +129,30 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Mount local standalone workspace preview",
     )
+    desktop = commands.add_parser(
+        "desktop-review", help="Open native local F39 artifact digest review"
+    )
+    desktop.add_argument("--database", required=True, type=Path)
     args = parser.parse_args(argv)
+    if args.command == "desktop-review":
+        from app.services.prod_auth_guard import AuthConfigurationError
+
+        try:
+            from core.prod_batch16.f39_native_review import run
+            from core.prod_batch16.repositories import DomainValidationError
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch16.f39_native_review":
+                raise
+            print("Desktop review requires a build containing F39.", file=sys.stderr)
+            return 1
+        try:
+            return run(args.database)
+        except (AuthConfigurationError, DomainValidationError, OSError, sqlite3.Error):
+            print(
+                "Desktop review could not open the configured local database.",
+                file=sys.stderr,
+            )
+            return 1
 
     if args.command == "serve":
         if not 1 <= args.port <= 65535:

@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_desktop_builds_f39 (
     binary_sha256 TEXT NOT NULL,
     signature_hmac TEXT NOT NULL,
     auto_update_url TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'signed',
+    status TEXT NOT NULL DEFAULT 'legacy_unverified',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
