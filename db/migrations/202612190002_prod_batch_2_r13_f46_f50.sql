@@ -264,3 +264,19 @@ CREATE TABLE IF NOT EXISTS svd_b2_f47_local_items (
     PRIMARY KEY(archive_id,item_id),
     FOREIGN KEY(archive_id) REFERENCES svd_b2_f47_local_owners(archive_id)
 );
+
+-- F48 retained private local fragments, committed atomically with checkpoints.
+CREATE TABLE IF NOT EXISTS svd_b2_f48_local_owners (
+    ingest_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    locator_digest TEXT NOT NULL,
+    FOREIGN KEY(ingest_id) REFERENCES svd_b2_live_ingests(ingest_id)
+);
+CREATE INDEX IF NOT EXISTS idx_b2_f48_review_owner
+    ON svd_b2_f48_local_owners(tenant_id,actor_id,ingest_id);
+CREATE TABLE IF NOT EXISTS svd_b2_f48_retained_segments (
+    segment_id TEXT PRIMARY KEY,
+    payload BLOB NOT NULL CHECK(length(payload) BETWEEN 33 AND 1048576),
+    FOREIGN KEY(segment_id) REFERENCES svd_b2_live_segments(segment_id)
+);

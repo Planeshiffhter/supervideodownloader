@@ -662,3 +662,20 @@ provider quota claims or outbound API calls are enabled. A provider-registered
 OAuth client, trusted callback, server-side code exchange, account ownership,
 revocation/refresh integration and provider-specific acceptance remain open.
 Legacy token rows are not exposed or adopted.
+
+### R13-F48 local retained-fragment review
+
+Compose F48 with this foundation and run `python -m scripts.ci.smoke_f48_foundation`.
+`serve --database PATH --f48-review` mounts owner-scoped admin review at
+`/api/v2/supervideodownloader/growing-file-live-stream-ingest/reviews`.
+POST creates inert stream metadata, POST `/{ingest}/fragment` accepts an
+octet-stream up to 1 MiB with expected version and contiguous moof sequence.
+Private SQLite retention commits exact bytes, digest, segment index,
+checkpoint, ledger and outbox atomically. GET `/{ingest}/integrity` recomputes
+the whole retained SHA-256 and chained offsets without exposing bytes.
+Retire deletes retained rows and leaves receipt history. Limits: 4096
+segments and 64 MiB per review. Legacy rows are not adopted; no path,
+token hash or payload is returned. Synthetic box fixtures verify structural
+moof/mfhd/mdat checking, not playable media, codec/timing integrity or
+ingest-to-edit latency. Actual authorized live capture, crash-safe growing-file
+projection, full ISO BMFF parser, edit UI, scanner/release and staging remain open.
