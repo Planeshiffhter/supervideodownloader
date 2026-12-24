@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_web_app_profiles_f38 (
     theme_mode TEXT NOT NULL DEFAULT 'dark',
     csp_policy_sha256 TEXT NOT NULL,
     enabled_modules_json TEXT NOT NULL DEFAULT '[]',
-    status TEXT NOT NULL DEFAULT 'active',
+    status TEXT NOT NULL DEFAULT 'legacy_unverified',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
