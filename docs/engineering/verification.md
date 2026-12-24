@@ -614,3 +614,18 @@ With F42 present, `python -m core.prod_platform serve --database PATH --f42-revi
 ### F44 local shard integrity
 
 With F44 present, `python -m core.prod_platform serve --database PATH --f44-review` mounts an admin-only owner-scoped shard plan and review API. An operator may select an explicitly authorized local file using `python -m core.prod_batch1.f44_local_file --database PATH --job ID --expected-version N --file PATH` (local admin key prompted; access rechecked before committing). The bounded streaming SHA-256 check validates supported safetensors header metadata and exact tensor byte extents without loading weights or executing files; other formats are digest-only. A successful result is held, not authorized to serve or execute; no network byte charge and no automatic mirror request. `python -m scripts.ci.smoke_f44_foundation` checks synthetic file bytes and authenticated restart. Real HF/Xet/LFS transport, trusted revision/manifest provenance, defensive scanning/release, external failover performance and hosted acceptance remain open.
+
+### R13-F45 local dual-hash review
+
+Compose the F45 feature branch with this foundation and run
+`python -m scripts.ci.smoke_f45_foundation`. The opt-in
+`serve --database PATH --f45-review` command registers admin-only POST
+`/api/v2/supervideodownloader/blake3-content-hash-deduplicator/receipts`
+(raw octet-stream, 1 MiB bound, explicit idempotency key) and owner-scoped GET
+`/receipts/{chunk_id}` beneath the same prefix. Actual BLAKE3 and SHA-256
+plus exact byte length are computed locally. Replays and duplicate metadata
+are actor scoped; usage/outbox/receipt writes are atomic. No payload or
+storage locator is retained, no storage is accessed, and no network savings
+or release authorization is certified. Legacy storage claims are not adopted.
+Production cross-job authorization, physical content-addressed storage,
+reference lifecycle and measured savings remain unverified.

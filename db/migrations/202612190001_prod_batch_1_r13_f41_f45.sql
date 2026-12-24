@@ -180,3 +180,21 @@ CREATE TABLE IF NOT EXISTS svd_b1_multipart_sizes (
     PRIMARY KEY (tenant_id, upload_id),
     FOREIGN KEY (tenant_id, upload_id) REFERENCES svd_b1_s3_multiparts(tenant_id, upload_id)
 );
+
+-- F45 local hash receipts are separate from legacy unverified storage claims.
+CREATE TABLE IF NOT EXISTS svd_b1_f45_hash_receipts (
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    chunk_id TEXT NOT NULL,
+    blake3_hex TEXT NOT NULL,
+    sha256_hex TEXT NOT NULL,
+    byte_size INTEGER NOT NULL CHECK(byte_size > 0),
+    ref_count INTEGER NOT NULL CHECK(ref_count > 0),
+    version INTEGER NOT NULL CHECK(version > 0),
+    deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, chunk_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_b1_f45_active_digest
+    ON svd_b1_f45_hash_receipts (tenant_id, actor_id, blake3_hex) WHERE deleted = 0;
