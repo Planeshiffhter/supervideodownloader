@@ -11,6 +11,7 @@ import sqlite3
 import time
 from collections import deque
 from collections.abc import Callable
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -243,9 +244,23 @@ class Batch16SqliteDatabase:
         conn.execute("PRAGMA journal_mode = WAL;")
         return conn
 
+    @contextmanager
+    def use_connection(self, connection: sqlite3.Connection | None = None):
+        if connection is not None:
+            yield connection
+        else:
+            with closing(self.connect()) as conn, conn:
+                yield conn
+
+    @contextmanager
+    def transaction(self):
+        with self.use_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+
     def _apply_migration(self) -> None:
         sql = MIGRATION_PATH.read_text(encoding="utf-8")
-        with self.connect() as conn:
+        with self.use_connection() as conn:
             conn.executescript(sql)
 
     def enforce_guards(self, tenant_id: str, *, cost: float = 1.0) -> None:
@@ -259,11 +274,12 @@ class Batch16SqliteDatabase:
         feature_code: str,
         idempotency_key: str | None,
         request_payload: Any,
+        connection: sqlite3.Connection | None = None,
     ) -> tuple[int, dict[str, Any]] | None:
         if not idempotency_key:
             return None
         req_hash = sha256_hex(canonical_json(request_payload).encode("utf-8"))
-        with self.connect() as conn:
+        with self.use_connection(connection) as conn:
             row = conn.execute(
                 """
                 SELECT request_hash, status_code, response_json
@@ -290,11 +306,12 @@ class Batch16SqliteDatabase:
         request_payload: Any,
         status_code: int,
         response_payload: dict[str, Any],
+        connection: sqlite3.Connection | None = None,
     ) -> None:
         if not idempotency_key:
             return
         req_hash = sha256_hex(canonical_json(request_payload).encode("utf-8"))
-        with self.connect() as conn:
+        with self.use_connection(connection) as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO svd_batch16_idempotency (
@@ -324,11 +341,14 @@ class Batch16SqliteDatabase:
         units: float = 1.0,
         unit_type: str = "request",
         metadata: dict[str, Any] | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         ledger_id = f"ldg_{secrets.token_hex(12)}"
         created_at = utc_now_iso()
         meta_str = canonical_json(metadata or {})
-        with self.connect() as conn:
+        with self.use_connection(connection) as conn:
+            if connection is None:
+                conn.execute("BEGIN IMMEDIATE")
             prev = conn.execute(
                 """
                 SELECT entry_hash FROM svd_batch16_usage_ledger
@@ -385,6 +405,7 @@ class Batch16SqliteDatabase:
         event_type: str,
         subject: str,
         data: dict[str, Any],
+        connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         event_id = f"ce_{secrets.token_hex(12)}"
         event_time = utc_now_iso()
@@ -394,7 +415,7 @@ class Batch16SqliteDatabase:
             self.signing_secret,
             f"1.0|{event_id}|{event_type}|{source}|{subject}|{tenant_id}|{event_time}|{data_str}",
         )
-        with self.connect() as conn:
+        with self.use_connection(connection) as conn:
             conn.execute(
                 """
                 INSERT INTO svd_batch16_cloudevents (
@@ -432,7 +453,7 @@ class Batch16SqliteDatabase:
     def list_cloudevents(
         self, tenant_id: str, *, feature_code: str | None = None, limit: int = 50
     ) -> list[dict[str, Any]]:
-        with self.connect() as conn:
+        with self.use_connection() as conn:
             if feature_code:
                 rows = conn.execute(
                     """
@@ -470,7 +491,7 @@ class Batch16SqliteDatabase:
     def list_usage_ledger(
         self, tenant_id: str, *, feature_code: str | None = None, limit: int = 50
     ) -> list[dict[str, Any]]:
-        with self.connect() as conn:
+        with self.use_connection() as conn:
             if feature_code:
                 rows = conn.execute(
                     """

@@ -1,17 +1,22 @@
-"""R13-F39: Standalone Desktop Application build registry service (Batch 16)."""
+"""R13-F39: local draft build metadata and independent bounded artifact digest review."""
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 import secrets
 import sqlite3
-from typing import Any
+import stat
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from core.prod_batch16.repositories import (
     Batch16SqliteDatabase,
     DomainValidationError,
     OptimisticLockError,
     ResourceNotFoundError,
+    canonical_json,
     hmac_sha256_hex,
     utc_now_iso,
     validate_public_https_url,
@@ -20,340 +25,335 @@ from core.prod_batch16.repositories import (
 
 FEATURE_CODE = "R13-F39"
 CLOUDEVENT_TYPE = "com.aether.r13.standalone_desktop_application.v1"
-
+TABLE = "supervideodownloader_desktop_builds_f39"
 ALLOWED_TARGET_OS = frozenset({"linux", "macos", "windows"})
 ALLOWED_ARCH = frozenset({"x64", "arm64"})
-_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+VERSION = re.compile(
+    r"v?(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?"
+)
+SHA = re.compile(r"[0-9a-f]{64}")
+MAX_ARTIFACT = 64 * 1024 * 1024
 
 
-def _build_signing_message(
-    *,
-    tenant_id: str,
-    target_os: str,
-    arch: str,
-    version_tag: str,
-    binary_sha256: str,
-    auto_update_url: str,
-) -> str:
-    return (
-        f"{FEATURE_CODE}|{tenant_id}|{target_os}|{arch}|"
-        f"{version_tag}|{binary_sha256}|{auto_update_url}"
+def metadata_url(value):
+    """Inert declared release location, never opened by this feature."""
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= 512
+        or any(ord(c) < 33 or ord(c) > 126 for c in value)
+    ):
+        raise DomainValidationError("Invalid declared URL.")
+    try:
+        p = urlsplit(value)
+        if (
+            p.scheme != "https"
+            or not p.hostname
+            or p.username is not None
+            or p.password is not None
+            or p.port not in {None, 443}
+            or "?" in value
+            or "#" in value
+            or not re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,63}", p.hostname)
+            or not re.fullmatch(r"(?:/[A-Za-z0-9_.-]+)*/?", p.path)
+            or any(part in {".", ".."} for part in p.path.split("/"))
+        ):
+            raise ValueError()
+        return validate_public_https_url(
+            "https://" + p.hostname.lower() + p.path, field_name="auto_update_url"
+        )
+    except ValueError as exc:
+        raise DomainValidationError("Invalid declared HTTPS location.") from exc
+
+
+def normalized(target_os, arch, version_tag, binary_sha256, auto_update_url):
+    if (
+        not isinstance(target_os, str)
+        or target_os not in ALLOWED_TARGET_OS
+        or not isinstance(arch, str)
+        or arch not in ALLOWED_ARCH
+    ):
+        raise DomainValidationError("Unsupported target.")
+    if (
+        not isinstance(version_tag, str)
+        or len(version_tag) > 64
+        or not VERSION.fullmatch(version_tag)
+    ):
+        raise DomainValidationError("Invalid build version.")
+    if not isinstance(binary_sha256, str) or not SHA.fullmatch(binary_sha256):
+        raise DomainValidationError("Invalid SHA-256 digest.")
+    return dict(
+        target_os=target_os,
+        arch=arch,
+        version_tag=version_tag,
+        binary_sha256=binary_sha256,
+        auto_update_url=metadata_url(auto_update_url),
     )
 
 
-def _row_to_build(row: sqlite3.Row) -> dict[str, Any]:
-    return {
-        "build_id": row["build_id"],
-        "tenant_id": row["tenant_id"],
-        "actor_id": row["actor_id"],
-        "target_os": row["target_os"],
-        "arch": row["arch"],
-        "version_tag": row["version_tag"],
-        "binary_sha256": row["binary_sha256"],
-        "signature_hmac": row["signature_hmac"],
-        "auto_update_url": row["auto_update_url"],
-        "status": row["status"],
-        "version": int(row["version"]),
-        "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
-    }
+def signing_message(row):
+    return canonical_json(
+        {
+            "kind": "local_build_metadata_v1",
+            **{
+                key: row[key]
+                for key in (
+                    "build_id",
+                    "tenant_id",
+                    "actor_id",
+                    "target_os",
+                    "arch",
+                    "version_tag",
+                    "binary_sha256",
+                    "auto_update_url",
+                )
+            },
+        }
+    )
+
+
+def file_digest(path):
+    """Hash only an explicitly selected ordinary local file; never execute it."""
+    path = Path(path)
+    fd = None
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_ARTIFACT:
+            raise DomainValidationError("Select a regular file of at most 64 MiB.")
+        fd = os.open(
+            path,
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0),
+        )
+        opened = os.fstat(fd)
+
+        def identity(s):
+            return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+        if not stat.S_ISREG(opened.st_mode) or identity(opened) != identity(before):
+            raise DomainValidationError("Selected file changed.")
+        digest = hashlib.sha256()
+        remaining = opened.st_size
+        while remaining:
+            block = os.read(fd, min(65536, remaining))
+            if not block:
+                raise DomainValidationError("Selected file truncated.")
+            digest.update(block)
+            remaining -= len(block)
+        if (
+            os.read(fd, 1)
+            or identity(os.fstat(fd)) != identity(opened)
+            or identity(path.lstat()) != identity(opened)
+        ):
+            raise DomainValidationError("Selected file changed.")
+        return digest.hexdigest(), opened.st_size
+    except OSError as exc:
+        raise DomainValidationError("Cannot read selected local file.") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 class StandaloneDesktopAppService:
-    """Manage signed standalone desktop application builds (R13-F39)."""
+    """Local catalog review only; no signing, distribution, execution or updater."""
 
-    def __init__(self, db: Batch16SqliteDatabase) -> None:
+    def __init__(self, db: Batch16SqliteDatabase):
         self.db = db
 
-    def list_builds(self, tenant_id: str) -> list[dict[str, Any]]:
+    @staticmethod
+    def _find(conn, tenant, ident, actor=None):
+        row = conn.execute(
+            f"SELECT * FROM {TABLE} WHERE tenant_id=? AND build_id=?", (tenant, ident)
+        ).fetchone()
+        if row is None or (actor is not None and row["actor_id"] != actor):
+            raise ResourceNotFoundError("Build not found.")
+        return row
+
+    def _valid(self, row):
+        if row["status"] != "draft":
+            return False
+        try:
+            fields = normalized(
+                *[
+                    row[k]
+                    for k in (
+                        "target_os",
+                        "arch",
+                        "version_tag",
+                        "binary_sha256",
+                        "auto_update_url",
+                    )
+                ]
+            )
+            return all(row[k] == v for k, v in fields.items()) and verify_hmac_sha256(
+                self.db.signing_secret, signing_message(row), row["signature_hmac"]
+            )
+        except (DomainValidationError, TypeError, ValueError):
+            return False
+
+    def _doc(self, row):
+        result = {
+            k: row[k]
+            for k in (
+                "build_id",
+                "tenant_id",
+                "actor_id",
+                "target_os",
+                "arch",
+                "version_tag",
+                "binary_sha256",
+                "version",
+                "created_at",
+                "updated_at",
+            )
+        }
+        valid = self._valid(row)
+        result.update(
+            status="draft" if valid else "legacy_unverified",
+            auto_update_url=row["auto_update_url"] if valid else None,
+            metadata_integrity=valid,
+            installer_signature_verified=False,
+            artifact_digest_verified=False,
+            update_authorized=False,
+        )
+        return result
+
+    def list_builds(self, tenant_id):
         self.db.enforce_guards(tenant_id)
-        with self.db.connect() as conn:
+        with self.db.use_connection() as conn:
             rows = conn.execute(
-                """
-                SELECT * FROM supervideodownloader_desktop_builds_f39
-                WHERE tenant_id = ?
-                ORDER BY created_at DESC, build_id DESC
-                """,
+                f"SELECT * FROM {TABLE} WHERE tenant_id=? ORDER BY created_at DESC,build_id LIMIT 256",
                 (tenant_id,),
             ).fetchall()
-        return [_row_to_build(row) for row in rows]
+        return [self._doc(r) for r in rows]
 
-    def get_build(self, tenant_id: str, build_id: str) -> dict[str, Any]:
+    def get_build(self, tenant_id, build_id, actor_id=None):
         self.db.enforce_guards(tenant_id)
-        with self.db.connect() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM supervideodownloader_desktop_builds_f39
-                WHERE tenant_id = ? AND build_id = ?
-                """,
-                (tenant_id, build_id),
-            ).fetchone()
-        if row is None:
-            raise ResourceNotFoundError(
-                f"Desktop build '{build_id}' not found for tenant '{tenant_id}'."
-            )
-        return _row_to_build(row)
+        with self.db.use_connection() as conn:
+            return self._doc(self._find(conn, tenant_id, build_id, actor_id))
+
+    def _record(self, conn, tenant, actor, ident, operation):
+        self.db.append_usage_ledger(
+            tenant_id=tenant,
+            actor_id=actor,
+            feature_code=FEATURE_CODE,
+            operation=operation,
+            resource_id=ident,
+            connection=conn,
+        )
+        self.db.emit_cloudevent(
+            tenant_id=tenant,
+            actor_id=actor,
+            feature_code=FEATURE_CODE,
+            event_type=CLOUDEVENT_TYPE,
+            subject=ident,
+            data={"action": operation, "update_authorized": False},
+            connection=conn,
+        )
 
     def register_build(
         self,
         *,
-        tenant_id: str,
-        actor_id: str,
-        target_os: str,
-        arch: str,
-        version_tag: str,
-        binary_sha256: str,
-        auto_update_url: str,
-        idempotency_key: str | None = None,
-    ) -> tuple[int, dict[str, Any]]:
+        tenant_id,
+        actor_id,
+        target_os,
+        arch,
+        version_tag,
+        binary_sha256,
+        auto_update_url,
+        idempotency_key=None,
+    ):
         self.db.enforce_guards(tenant_id)
-
-        norm_os = target_os.strip().lower()
-        if norm_os not in ALLOWED_TARGET_OS:
-            raise DomainValidationError(
-                f"target_os must be one of {sorted(ALLOWED_TARGET_OS)}.",
-                code="INVALID_TARGET_OS",
-            )
-
-        norm_arch = arch.strip().lower()
-        if norm_arch not in ALLOWED_ARCH:
-            raise DomainValidationError(
-                f"arch must be one of {sorted(ALLOWED_ARCH)}.",
-                code="INVALID_ARCH",
-            )
-
-        norm_version_tag = version_tag.strip()
-        if not norm_version_tag:
-            raise DomainValidationError(
-                "version_tag must be a non-empty string.",
-                code="INVALID_VERSION_TAG",
-            )
-
-        norm_sha256 = binary_sha256.strip().lower()
-        if not _SHA256_HEX_RE.match(norm_sha256):
-            raise DomainValidationError(
-                "binary_sha256 must be a 64-character hexadecimal string.",
-                code="INVALID_BINARY_SHA256",
-            )
-
-        clean_url = validate_public_https_url(
-            auto_update_url, field_name="auto_update_url"
+        fields = normalized(
+            target_os, arch, version_tag, binary_sha256, auto_update_url
         )
-
-        request_payload = {
-            "actor_id": actor_id,
-            "target_os": norm_os,
-            "arch": norm_arch,
-            "version_tag": norm_version_tag,
-            "binary_sha256": norm_sha256,
-            "auto_update_url": clean_url,
-        }
-        cached = self.db.check_idempotency(
-            tenant_id=tenant_id,
-            feature_code=FEATURE_CODE,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-        )
-        if cached is not None:
-            return cached
-
-        build_id = f"bld_{secrets.token_hex(12)}"
+        fp = dict(actor_id=actor_id, **fields)
+        ident = "bld_" + secrets.token_hex(12)
+        values = dict(build_id=ident, tenant_id=tenant_id, **fp)
+        digest = hmac_sha256_hex(self.db.signing_secret, signing_message(values))
         now = utc_now_iso()
-        signing_message = _build_signing_message(
-            tenant_id=tenant_id,
-            target_os=norm_os,
-            arch=norm_arch,
-            version_tag=norm_version_tag,
-            binary_sha256=norm_sha256,
-            auto_update_url=clean_url,
-        )
-        signature_hmac = hmac_sha256_hex(self.db.signing_secret, signing_message)
-
-        try:
-            with self.db.connect() as conn:
+        with self.db.transaction() as conn:
+            cached = self.db.check_idempotency(
+                tenant_id=tenant_id,
+                feature_code=FEATURE_CODE,
+                idempotency_key=idempotency_key,
+                request_payload={"operation": "draft", **fp},
+                connection=conn,
+            )
+            if cached:
+                row = self._find(conn, tenant_id, cached[1]["build_id"], actor_id)
+                if not self._valid(row):
+                    raise DomainValidationError("Build metadata no longer verified.")
+                return cached
+            try:
                 conn.execute(
-                    """
-                    INSERT INTO supervideodownloader_desktop_builds_f39 (
-                        build_id, tenant_id, actor_id, target_os, arch,
-                        version_tag, binary_sha256, signature_hmac,
-                        auto_update_url, status, version, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'signed', 1, ?, ?)
-                    """,
+                    f"INSERT INTO {TABLE} (build_id,tenant_id,actor_id,target_os,arch,version_tag,binary_sha256,signature_hmac,auto_update_url,status,version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'draft',1,?,?)",
                     (
-                        build_id,
+                        ident,
                         tenant_id,
                         actor_id,
-                        norm_os,
-                        norm_arch,
-                        norm_version_tag,
-                        norm_sha256,
-                        signature_hmac,
-                        clean_url,
+                        target_os,
+                        arch,
+                        version_tag,
+                        binary_sha256,
+                        digest,
+                        fields["auto_update_url"],
                         now,
                         now,
                     ),
                 )
-        except sqlite3.IntegrityError as exc:
-            raise DomainValidationError(
-                f"Desktop build already exists for "
-                f"({norm_os}, {norm_arch}, {norm_version_tag}).",
-                code="DUPLICATE_BUILD",
-            ) from exc
-
-        record = {
-            "build_id": build_id,
-            "tenant_id": tenant_id,
-            "actor_id": actor_id,
-            "target_os": norm_os,
-            "arch": norm_arch,
-            "version_tag": norm_version_tag,
-            "binary_sha256": norm_sha256,
-            "signature_hmac": signature_hmac,
-            "auto_update_url": clean_url,
-            "status": "signed",
-            "version": 1,
-            "created_at": now,
-            "updated_at": now,
-        }
-
-        self.db.append_usage_ledger(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            operation="register_build",
-            resource_id=build_id,
-            metadata={
-                "target_os": norm_os,
-                "arch": norm_arch,
-                "version_tag": norm_version_tag,
-            },
-        )
-        self.db.emit_cloudevent(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            event_type=CLOUDEVENT_TYPE,
-            subject=build_id,
-            data={
-                "action": "register_build",
-                "build_id": build_id,
-                "target_os": norm_os,
-                "arch": norm_arch,
-                "version_tag": norm_version_tag,
-                "binary_sha256": norm_sha256,
-                "auto_update_url": clean_url,
-                "status": "signed",
-            },
-        )
-        self.db.save_idempotency(
-            tenant_id=tenant_id,
-            feature_code=FEATURE_CODE,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-            status_code=201,
-            response_payload=record,
-        )
-        return 201, record
-
-    def verify_build(self, tenant_id: str, build_id: str) -> dict[str, Any]:
-        build = self.get_build(tenant_id, build_id)
-        signing_message = _build_signing_message(
-            tenant_id=build["tenant_id"],
-            target_os=build["target_os"],
-            arch=build["arch"],
-            version_tag=build["version_tag"],
-            binary_sha256=build["binary_sha256"],
-            auto_update_url=build["auto_update_url"],
-        )
-        valid = verify_hmac_sha256(
-            self.db.signing_secret,
-            signing_message,
-            build["signature_hmac"],
-        )
-        return {
-            "build_id": build["build_id"],
-            "tenant_id": build["tenant_id"],
-            "target_os": build["target_os"],
-            "arch": build["arch"],
-            "version_tag": build["version_tag"],
-            "binary_sha256": build["binary_sha256"],
-            "signature_hmac": build["signature_hmac"],
-            "signature_valid": valid,
-            "verified": valid,
-            "verified_at": utc_now_iso(),
-        }
-
-    def delete_build(
-        self,
-        *,
-        tenant_id: str,
-        actor_id: str,
-        build_id: str,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        self.db.enforce_guards(tenant_id)
-        with self.db.connect() as conn:
-            row = conn.execute(
-                """
-                SELECT version, target_os, arch, version_tag
-                FROM supervideodownloader_desktop_builds_f39
-                WHERE tenant_id = ? AND build_id = ?
-                """,
-                (tenant_id, build_id),
-            ).fetchone()
-            if row is None:
-                raise ResourceNotFoundError(
-                    f"Desktop build '{build_id}' not found for tenant '{tenant_id}'."
-                )
-            current_version = int(row["version"])
-            if current_version != expected_version:
-                raise OptimisticLockError(
-                    f"Version conflict for desktop build '{build_id}': "
-                    f"expected {expected_version}, got {current_version}.",
-                    current_version=current_version,
-                )
-            cursor = conn.execute(
-                """
-                DELETE FROM supervideodownloader_desktop_builds_f39
-                WHERE tenant_id = ? AND build_id = ? AND version = ?
-                """,
-                (tenant_id, build_id, expected_version),
+            except sqlite3.IntegrityError as exc:
+                raise DomainValidationError("Build version already exists.") from exc
+            self._record(conn, tenant_id, actor_id, ident, "build.draft_created")
+            doc = self._doc(self._find(conn, tenant_id, ident, actor_id))
+            self.db.save_idempotency(
+                tenant_id=tenant_id,
+                feature_code=FEATURE_CODE,
+                idempotency_key=idempotency_key,
+                request_payload={"operation": "draft", **fp},
+                status_code=201,
+                response_payload=doc,
+                connection=conn,
             )
-            if cursor.rowcount == 0:
-                refreshed = conn.execute(
-                    """
-                    SELECT version FROM supervideodownloader_desktop_builds_f39
-                    WHERE tenant_id = ? AND build_id = ?
-                    """,
-                    (tenant_id, build_id),
-                ).fetchone()
-                if refreshed is None:
-                    raise ResourceNotFoundError(
-                        f"Desktop build '{build_id}' not found for tenant '{tenant_id}'."
-                    )
-                raise OptimisticLockError(
-                    f"Concurrent modification detected for desktop build '{build_id}'.",
-                    current_version=int(refreshed["version"]),
-                )
+            return 201, doc
 
-        deleted_at = utc_now_iso()
-        self.db.append_usage_ledger(
-            tenant_id=tenant_id,
-            actor_id=actor_id,
-            feature_code=FEATURE_CODE,
-            operation="delete_build",
-            resource_id=build_id,
-            metadata={
-                "target_os": row["target_os"],
-                "arch": row["arch"],
-                "version_tag": row["version_tag"],
-                "deleted_version": expected_version,
-            },
-        )
+    def verify_build(self, tenant_id, build_id, actor_id=None):
+        return self.get_build(tenant_id, build_id, actor_id) | {"verified": False}
+
+    def verify_local_artifact(self, *, tenant_id, actor_id, build_id, path):
+        before = self.get_build(tenant_id, build_id, actor_id)
+        if not before["metadata_integrity"]:
+            raise DomainValidationError("Build metadata is unverified.")
+        digest, size = file_digest(path)
+        after = self.get_build(tenant_id, build_id, actor_id)
+        if after != before:
+            raise DomainValidationError("Build changed during local review.")
+        return {
+            "build_id": build_id,
+            "byte_count": size,
+            "digest_sha256": digest,
+            "artifact_digest_verified": digest == before["binary_sha256"],
+            "installer_signature_verified": False,
+            "update_authorized": False,
+        }
+
+    def delete_build(self, *, tenant_id, actor_id, build_id, expected_version):
+        self.db.enforce_guards(tenant_id)
+        with self.db.transaction() as conn:
+            row = self._find(conn, tenant_id, build_id, actor_id)
+            if type(expected_version) is not int or row["version"] != expected_version:
+                raise OptimisticLockError(
+                    "Version mismatch.", current_version=row["version"]
+                )
+            conn.execute(
+                f"DELETE FROM {TABLE} WHERE tenant_id=? AND build_id=?",
+                (tenant_id, build_id),
+            )
+            self._record(conn, tenant_id, actor_id, build_id, "build.deleted")
         return {
             "build_id": build_id,
             "tenant_id": tenant_id,
             "deleted": True,
             "deleted_version": expected_version,
-            "deleted_at": deleted_at,
         }
