@@ -1,4 +1,4 @@
-"""R13-F51: R28 Geo-Routed Egress Binding — Live SQLite service with R22 geo-allowlist, R38 route-speed optimizer, async aiohttp sidecar health probe, and automatic direct TLS fallback."""
+"""R13-F51: inert binding review and fail-closed policy evidence."""
 
 from __future__ import annotations
 
@@ -7,7 +7,10 @@ import re
 import secrets
 from typing import Any
 
-import aiohttp
+import hashlib
+import math
+from functools import wraps
+from urllib.parse import urlparse
 
 from core.prod_batch3.repositories import (
     Batch3SqliteDatabase,
@@ -26,55 +29,30 @@ _REGION_RE = re.compile(r"^[a-z]{2}-[a-z0-9-]{2,24}$")
 CROSS_REGION_GAIN_SLA_PCT = 40.0
 
 
-def optimize_egress_route(
-    *,
-    allowed_regions: list[str],
-    candidate_metrics: dict[str, dict[str, float]],
-) -> dict[str, Any]:
-    """R38 route-speed optimizer picking the highest-score allowlisted egress region."""
-    if not allowed_regions:
-        raise DomainValidationError("allowed_regions must be non-empty.")
-    best_region: str | None = None
-    best_score = -1.0
-    evaluated: list[dict[str, Any]] = []
-    for region in allowed_regions:
-        metrics = candidate_metrics.get(region)
-        if not isinstance(metrics, dict):
-            continue
-        tp = float(metrics.get("throughput_mbps", 0.0))
-        lat = float(metrics.get("latency_ms", 500.0))
-        if tp < 0 or lat < 0:
-            raise DomainValidationError(
-                f"Region '{region}' metrics must be non-negative."
-            )
-        tp_norm = min(1.0, tp / 500.0)
-        lat_norm = max(0.0, 1.0 - (lat / 400.0))
-        score = round(0.65 * tp_norm + 0.35 * lat_norm, 4)
-        evaluated.append(
-            {
-                "region": region,
-                "throughput_mbps": tp,
-                "latency_ms": lat,
-                "score": score,
-            }
-        )
-        if score > best_score:
-            best_score = score
-            best_region = region
-    if best_region is None:
-        raise DomainValidationError(
-            "No candidate_metrics matched any region in allowed_regions.",
-            code="NO_ALLOWLISTED_CANDIDATE",
-        )
-    return {
-        "recommended_region": best_region,
-        "best_score": best_score,
-        "evaluated": evaluated,
-    }
+def _atomic(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._db.transaction():
+            return method(self, *args, **kwargs)
+
+    return wrapped
+
+
+def _bounded_number(value, maximum):
+    return (
+        type(value) in (int, float) and 0 <= value <= maximum and math.isfinite(value)
+    )
+
+
+def optimize_egress_route(*, allowed_regions, candidate_metrics):
+    """No selection of alternative egress regions from caller metrics."""
+    raise DomainValidationError(
+        "External route selection is not configured.", code="EGRESS_DISABLED"
+    )
 
 
 class GeoRoutedEgressService:
-    """Live SQLite-backed R13-F51 R28 sing-box geo-routed egress binding service."""
+    """Inert metadata only; no transport, region switching, or fallback."""
 
     def __init__(
         self,
@@ -93,20 +71,23 @@ class GeoRoutedEgressService:
         return {
             "binding_id": str(row["binding_id"]),
             "tenant_id": str(row["tenant_id"]),
-            "sidecar_url": str(row["sidecar_url"]),
+            "sidecar_url": None,
             "target_region": str(row["target_region"]),
             "allowed_regions": json.loads(str(row["allowed_regions_json"])),
-            "route_mode": str(row["route_mode"]),
-            "estimated_gain_pct": float(row["estimated_gain_pct"]),
-            "gain_sla_met": float(row["estimated_gain_pct"])
-            >= CROSS_REGION_GAIN_SLA_PCT,
+            "route_mode": "blocked",
+            "estimated_gain_pct": 0.0,
+            "gain_sla_met": False,
+            "transport_authorized": False,
             "last_latency_ms": float(row["last_latency_ms"]),
-            "status": str(row["status"]),
+            "status": "blocked"
+            if row["status"] != "review_pending"
+            else "review_pending",
             "version": int(row["version"]),
             "created_at": str(row["created_at"]),
             "updated_at": str(row["updated_at"]),
         }
 
+    @_atomic
     def create_binding(
         self,
         tenant_id: str,
@@ -118,7 +99,34 @@ class GeoRoutedEgressService:
         idempotency_key: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
         self._limiter.consume(tenant_id)
-        safe_url = validate_public_https_url(sidecar_url)
+        if (
+            not isinstance(sidecar_url, str)
+            or len(sidecar_url) > 2048
+            or any(ord(c) < 33 for c in sidecar_url)
+        ):
+            raise DomainValidationError("Invalid inert locator.")
+        try:
+            parsed = urlparse(sidecar_url)
+        except ValueError as exc:
+            raise DomainValidationError("Invalid inert locator.") from exc
+        if (
+            parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise DomainValidationError("Credentials, queries and fragments forbidden.")
+        safe_url = hashlib.sha256(
+            validate_public_https_url(sidecar_url).encode()
+        ).hexdigest()
+        if (
+            not isinstance(allowed_regions, list)
+            or not 1 <= len(allowed_regions) <= 16
+            or any(not isinstance(r, str) for r in allowed_regions)
+        ):
+            raise DomainValidationError("Invalid region list.")
+        if not isinstance(target_region, str):
+            raise DomainValidationError("Invalid target region.")
         clean_allowed = sorted(
             {r.strip().lower() for r in allowed_regions if r and r.strip()}
         )
@@ -139,7 +147,8 @@ class GeoRoutedEgressService:
             )
 
         req_payload = {
-            "sidecar_url": safe_url,
+            "sidecar_locator_sha256": safe_url,
+            "actor_id": actor_id,
             "target_region": clean_target,
             "allowed_regions": clean_allowed,
         }
@@ -150,12 +159,12 @@ class GeoRoutedEgressService:
             request_payload=req_payload,
         )
         if hit is not None:
+            self.get_binding(tenant_id, hit.body["binding_id"])
             return hit.status, hit.body
 
-        degraded = self._breaker.is_degraded(tenant_id)
-        route_mode = "direct_tls_fallback" if degraded else "r28_geo_egress"
-        status_str = "degraded_fallback" if degraded else "active"
-        gain_pct = 0.0 if degraded else 42.0
+        route_mode = "blocked"
+        status_str = "review_pending"
+        gain_pct = 0.0
 
         binding_id = f"geo_{secrets.token_hex(8)}"
         now = utc_now_iso()
@@ -180,13 +189,12 @@ class GeoRoutedEgressService:
                 now,
             ),
         )
-        self._db.conn.commit()
         self._db.append_usage_ledger(
             tenant_id=tenant_id,
             feature_id=FEATURE_ID,
             resource_id=binding_id,
             actor_id=actor_id,
-            units_consumed=1,
+            units_consumed=0,
         )
         record = self.get_binding(tenant_id, binding_id)
         self._db.emit_cloudevent(
@@ -232,6 +240,7 @@ class GeoRoutedEgressService:
             raise ResourceNotFoundError(f"Geo binding '{binding_id}' not found.")
         return self._row_to_dict(row)
 
+    @_atomic
     def record_egress_telemetry(
         self,
         tenant_id: str,
@@ -244,7 +253,7 @@ class GeoRoutedEgressService:
         sidecar_failed: bool = False,
         switch_region: str | None = None,
     ) -> dict[str, Any]:
-        """Record sidecar telemetry, enforce geo-allowlist, and trigger direct TLS fallback on failure."""
+        """Record bounded declared observations without changing network route."""
         self._limiter.consume(tenant_id)
         current = self.get_binding(tenant_id, binding_id)
         if current["version"] != expected_version:
@@ -252,34 +261,24 @@ class GeoRoutedEgressService:
                 f"Expected version {expected_version}, current is {current['version']}.",
                 current_version=current["version"],
             )
-        if observed_latency_ms < 0 or observed_throughput_mbps < 0:
+        if (
+            not _bounded_number(observed_latency_ms, 60000)
+            or not _bounded_number(observed_throughput_mbps, 100000)
+            or type(sidecar_failed) is not bool
+        ):
             raise DomainValidationError(
                 "observed_latency_ms and observed_throughput_mbps must be >= 0."
             )
 
         selected_region = current["target_region"]
         if switch_region is not None:
-            cleaned_reg = switch_region.strip().lower()
-            if cleaned_reg not in current["allowed_regions"]:
-                raise DomainValidationError(
-                    f"switch_region '{cleaned_reg}' is blocked by R22 geo-allowlist.",
-                    code="GEO_ALLOWLIST_DENIED",
-                )
-            selected_region = cleaned_reg
-
-        if sidecar_failed:
-            self._breaker.record_failure(tenant_id)
-        else:
-            self._breaker.record_success(tenant_id)
-
-        fallback_triggered = sidecar_failed or self._breaker.is_degraded(tenant_id)
-        route_mode = "direct_tls_fallback" if fallback_triggered else "r28_geo_egress"
-        next_status = "degraded_fallback" if fallback_triggered else "active"
-        gain_pct = (
-            0.0
-            if fallback_triggered
-            else round(min(95.0, max(10.0, observed_throughput_mbps / 5.0)), 2)
-        )
+            raise DomainValidationError(
+                "Region switching is disabled.", code="EGRESS_DISABLED"
+            )
+        fallback_triggered = False
+        route_mode = "blocked"
+        next_status = "blocked" if sidecar_failed else "review_pending"
+        gain_pct = 0.0
 
         now = utc_now_iso()
         route_id = f"rt_{secrets.token_hex(8)}"
@@ -321,7 +320,6 @@ class GeoRoutedEgressService:
                 expected_version,
             ),
         )
-        self._db.conn.commit()
         if cur.rowcount == 0:
             raise OptimisticLockError(
                 "Concurrent modification detected.", current_version=current["version"]
@@ -331,7 +329,7 @@ class GeoRoutedEgressService:
             feature_id=FEATURE_ID,
             resource_id=binding_id,
             actor_id=actor_id,
-            units_consumed=1,
+            units_consumed=0,
         )
         updated = self.get_binding(tenant_id, binding_id)
         self._db.emit_cloudevent(
@@ -354,18 +352,10 @@ class GeoRoutedEgressService:
         *,
         candidate_metrics: dict[str, dict[str, float]],
     ) -> dict[str, Any]:
-        binding = self.get_binding(tenant_id, binding_id)
-        plan = optimize_egress_route(
-            allowed_regions=binding["allowed_regions"],
-            candidate_metrics=candidate_metrics,
+        self.get_binding(tenant_id, binding_id)
+        raise DomainValidationError(
+            "External route selection is not configured.", code="EGRESS_DISABLED"
         )
-        plan["binding_id"] = binding_id
-        plan["current_route_mode"] = (
-            "direct_tls_fallback"
-            if self._breaker.is_degraded(tenant_id)
-            else binding["route_mode"]
-        )
-        return plan
 
     def list_routes(self, tenant_id: str, binding_id: str) -> list[dict[str, Any]]:
         self.get_binding(tenant_id, binding_id)
@@ -383,10 +373,11 @@ class GeoRoutedEgressService:
             {
                 "route_id": str(r["route_id"]),
                 "selected_region": str(r["selected_region"]),
-                "route_mode": str(r["route_mode"]),
+                "route_mode": "blocked",
                 "latency_ms": float(r["latency_ms"]),
                 "throughput_mbps": float(r["throughput_mbps"]),
-                "fallback_triggered": bool(r["fallback_triggered"]),
+                "fallback_triggered": False,
+                "historical_observation_only": True,
                 "created_at": str(r["created_at"]),
             }
             for r in rows
@@ -403,44 +394,13 @@ class GeoRoutedEgressService:
         allow_loopback_for_test: bool = False,
         timeout_seconds: float = 5.0,
     ) -> dict[str, Any]:
-        """Live async aiohttp health probe against R28 sidecar; auto-falls back to direct TLS on error."""
-        binding = self.get_binding(tenant_id, binding_id)
-        target_url = (
-            sidecar_url_override.strip()
-            if sidecar_url_override is not None
-            else binding["sidecar_url"]
-        )
-        if not allow_loopback_for_test:
-            target_url = validate_public_https_url(target_url)
-
-        timeout = aiohttp.ClientTimeout(total=timeout_seconds)
-        failed = False
-        latency_ms = 0.0
-        throughput_mbps = 0.0
-        try:
-            async with (
-                aiohttp.ClientSession(timeout=timeout) as session,
-                session.get(target_url) as resp,
-            ):
-                if resp.status != 200:
-                    failed = True
-                else:
-                    body = await resp.json()
-                    latency_ms = float(body.get("latency_ms", 25.0))
-                    throughput_mbps = float(body.get("throughput_mbps", 250.0))
-        except (aiohttp.ClientError, TimeoutError, ValueError):
-            failed = True
-
-        return self.record_egress_telemetry(
-            tenant_id,
-            actor_id,
-            binding_id,
-            observed_latency_ms=latency_ms,
-            observed_throughput_mbps=throughput_mbps,
-            expected_version=expected_version,
-            sidecar_failed=failed,
+        """Fail closed; never contact an untrusted sidecar."""
+        self.get_binding(tenant_id, binding_id)
+        raise DomainValidationError(
+            "External sidecar access is disabled.", code="EGRESS_DISABLED"
         )
 
+    @_atomic
     def delete_binding(
         self,
         tenant_id: str,
@@ -467,7 +427,6 @@ class GeoRoutedEgressService:
             """,
             (utc_now_iso(), tenant_id, binding_id, expected_version),
         )
-        self._db.conn.commit()
         if cur.rowcount == 0:
             raise OptimisticLockError(
                 "Concurrent modification detected.", current_version=current["version"]
