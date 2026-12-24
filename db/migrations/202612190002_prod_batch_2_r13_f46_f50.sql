@@ -231,3 +231,98 @@ CREATE TABLE IF NOT EXISTS svd_b2_mirror_probes (
     created_at TEXT NOT NULL,
     FOREIGN KEY (pool_id) REFERENCES svd_b2_mirror_pools(pool_id) ON DELETE CASCADE
 );
+
+-- Newly reviewed F46 manifests only. Legacy transfer counters are not evidence.
+CREATE TABLE IF NOT EXISTS svd_b2_f46_review_owners (
+    swarm_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    tracker_digest TEXT NOT NULL,
+    webseed_digest TEXT NOT NULL,
+    FOREIGN KEY (swarm_id) REFERENCES svd_b2_bt_swarms(swarm_id)
+);
+CREATE INDEX IF NOT EXISTS idx_b2_f46_review_owner
+    ON svd_b2_f46_review_owners(tenant_id, actor_id, swarm_id);
+
+-- F47 local, owner-supplied metadata only; no provider credential adoption.
+CREATE TABLE IF NOT EXISTS svd_b2_f47_local_owners (
+    archive_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    local_limit INTEGER NOT NULL CHECK(local_limit BETWEEN 1 AND 10000),
+    local_permission INTEGER NOT NULL CHECK(local_permission IN (0,1)),
+    FOREIGN KEY(archive_id) REFERENCES svd_b2_oauth_archives(archive_id)
+);
+CREATE INDEX IF NOT EXISTS idx_b2_f47_owner
+    ON svd_b2_f47_local_owners(tenant_id,actor_id,archive_id);
+CREATE TABLE IF NOT EXISTS svd_b2_f47_local_items (
+    archive_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(archive_id,item_id),
+    FOREIGN KEY(archive_id) REFERENCES svd_b2_f47_local_owners(archive_id)
+);
+
+-- F48 retained private local fragments, committed atomically with checkpoints.
+CREATE TABLE IF NOT EXISTS svd_b2_f48_local_owners (
+    ingest_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    locator_digest TEXT NOT NULL,
+    FOREIGN KEY(ingest_id) REFERENCES svd_b2_live_ingests(ingest_id)
+);
+CREATE INDEX IF NOT EXISTS idx_b2_f48_review_owner
+    ON svd_b2_f48_local_owners(tenant_id,actor_id,ingest_id);
+CREATE TABLE IF NOT EXISTS svd_b2_f48_retained_segments (
+    segment_id TEXT PRIMARY KEY,
+    payload BLOB NOT NULL CHECK(length(payload) BETWEEN 33 AND 1048576),
+    FOREIGN KEY(segment_id) REFERENCES svd_b2_live_segments(segment_id)
+);
+
+-- F49 opaque client-encrypted bytes, separate from legacy server-key claims.
+CREATE TABLE IF NOT EXISTS svd_b2_f49_streams (
+    stream_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    client_key_id TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    ciphertext_bytes INTEGER NOT NULL DEFAULT 0,
+    retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(tenant_id,actor_id,client_key_id)
+);
+CREATE INDEX IF NOT EXISTS idx_b2_f49_owner ON svd_b2_f49_streams(tenant_id,actor_id,retired);
+CREATE TABLE IF NOT EXISTS svd_b2_f49_chunks (
+    stream_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL CHECK(chunk_index BETWEEN 1 AND 4096),
+    nonce BLOB NOT NULL CHECK(length(nonce)=12),
+    ciphertext BLOB NOT NULL CHECK(length(ciphertext) BETWEEN 17 AND 262160),
+    ciphertext_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(stream_id,chunk_index),
+    UNIQUE(stream_id,nonce),
+    FOREIGN KEY(stream_id) REFERENCES svd_b2_f49_streams(stream_id)
+);
+
+-- F50 owner-scoped local fixture receipts; never live mirror health.
+CREATE TABLE IF NOT EXISTS svd_b2_f50_reviews (
+    review_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    expected_sha256 TEXT NOT NULL,
+    expected_size INTEGER NOT NULL,
+    candidates_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS svd_b2_f50_checks (
+    review_id TEXT NOT NULL REFERENCES svd_b2_f50_reviews(review_id) ON DELETE CASCADE,
+    candidate TEXT NOT NULL,
+    observed_sha256 TEXT NOT NULL,
+    observed_size INTEGER NOT NULL,
+    matched INTEGER NOT NULL CHECK (matched IN (0, 1)),
+    PRIMARY KEY (review_id, candidate)
+);

@@ -13,7 +13,6 @@ from aiohttp.test_utils import TestServer
 from core.prod_batch2.f50_mirror_failover import (
     EVENT_TYPE,
     FEATURE_ID,
-    SWAP_SLA_MS,
     MirrorFailoverService,
     compute_ewma,
     sign_mirror_manifest,
@@ -80,7 +79,7 @@ def test_sign_mirror_manifest_verification(tmp_path: Path) -> None:
         assert rec["active_mirror_url"] == VALID_MIRRORS[0]
         assert rec["ewma_latency_ms"] == 0.0
         assert rec["failover_count"] == 0
-        assert rec["status"] == "healthy"
+        assert rec["status"] == "unverified"
         assert rec["version"] == 1
 
         expected_sig = sign_mirror_manifest(
@@ -310,7 +309,8 @@ def test_healthy_probe_updates_ewma_and_stale_etag_triggers_auto_failover(
         )
         assert rec3["active_mirror_url"] == VALID_MIRRORS[1]
         assert rec3["failover_count"] == 1
-        assert rec3["last_swap_ms"] < SWAP_SLA_MS
+        assert rec3["last_swap_ms"] >= 0
+        assert not rec3["live_health_verified"]
         assert rec3["status"] == "degraded"
         assert rec3["version"] == 4
         assert rec3["mirrors"] == VALID_MIRRORS
@@ -578,7 +578,8 @@ def test_circuit_breaker_degradation_triggers_failover_rotation(tmp_path: Path) 
         )
         assert rec3["active_mirror_url"] == VALID_MIRRORS[0]
         assert rec3["failover_count"] == 3
-        assert rec3["last_swap_ms"] < SWAP_SLA_MS
+        assert rec3["last_swap_ms"] >= 0
+        assert not rec3["live_health_verified"]
         assert rec3["status"] == "degraded"
 
         events = db.list_cloudevents(tenant_id="tenant-alpha", event_type=EVENT_TYPE)

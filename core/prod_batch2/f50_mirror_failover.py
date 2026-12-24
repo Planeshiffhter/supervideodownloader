@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
+from functools import wraps
 import secrets
 import sqlite3
 import time
@@ -17,6 +19,7 @@ from core.prod_batch2.repositories import (
     DomainValidationError,
     OptimisticLockError,
     ResourceNotFoundError,
+    SSRFBlockedError,
     TenantSlidingCircuitBreaker,
     TenantTokenBucketLimiter,
     hmac_sha256_hex,
@@ -30,34 +33,54 @@ SWAP_SLA_MS = 500.0
 MIN_MIRRORS = 2
 
 
+def _atomic(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._db.transaction():
+            return method(self, *args, **kwargs)
+
+    return wrapped
+
+
+def _bounded_locator(url: str, *, loopback: bool = False) -> str:
+    if not isinstance(url, str) or len(url) > 2048 or any(ord(c) < 33 for c in url):
+        raise DomainValidationError(
+            "Invalid mirror locator.", code="INVALID_MIRROR_URL"
+        )
+    parsed = urlparse(url)
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise DomainValidationError(
+            "Credentials, queries and fragments are forbidden.",
+            code="INVALID_MIRROR_URL",
+        )
+    if loopback:
+        if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "::1"}:
+            raise SSRFBlockedError("Only literal loopback fixture URLs are allowed.")
+        return url
+    return validate_public_https_url(url)
+
+
+def _valid_latency(value):
+    return type(value) in (int, float) and 0 <= value <= 60000 and math.isfinite(value)
+
+
 def _normalize_etag(etag: str) -> str:
     """Normalize an HTTP ETag for comparison by stripping weak prefixes and quotes."""
-    cleaned = etag.strip()
-    if cleaned.startswith("W/"):
-        cleaned = cleaned[2:].strip()
-    return cleaned.strip('"')
+    return etag.strip().strip('"')
 
 
 def _validate_loopback_test_url(url: str) -> str:
-    """Validate an http/https URL strictly for local loopback TestServer testing."""
-    cleaned = url.strip()
-    parsed = urlparse(cleaned)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise DomainValidationError(
-            "Mirror URL must use http:// or https:// with a valid hostname.",
-            code="INVALID_MIRROR_URL",
-        )
-    return cleaned
+    return _bounded_locator(url, loopback=True)
 
 
 def compute_ewma(prev_ms: float, sample_ms: float, *, alpha: float = 0.3) -> float:
     """Compute exponentially weighted moving average latency in milliseconds."""
-    if prev_ms < 0.0 or sample_ms < 0.0:
+    if not _valid_latency(prev_ms) or not _valid_latency(sample_ms):
         raise DomainValidationError(
             "Latency values must be non-negative.",
             code="INVALID_LATENCY",
         )
-    if not 0.0 < alpha <= 1.0:
+    if type(alpha) not in (int, float) or not 0.0 < alpha <= 1.0:
         raise DomainValidationError(
             "EWMA alpha must be in the interval (0, 1].",
             code="INVALID_EWMA_ALPHA",
@@ -119,6 +142,8 @@ class MirrorFailoverService:
             "last_swap_ms": float(row["last_swap_ms"]),
             "anomaly_score": float(row["anomaly_score"]),
             "status": str(row["status"]),
+            "live_health_verified": False,
+            "release_authorized": False,
             "version": int(row["version"]),
             "created_at": str(row["created_at"]),
             "updated_at": str(row["updated_at"]),
@@ -179,6 +204,7 @@ class MirrorFailoverService:
         )
         return probe_id
 
+    @_atomic
     def create_pool(
         self,
         tenant_id: str,
@@ -212,19 +238,23 @@ class MirrorFailoverService:
             )
 
         cleaned_etag = expected_etag.strip()
-        if not cleaned_etag:
+        if not cleaned_etag or len(cleaned_etag) > 256 or cleaned_etag.startswith("W/"):
             raise DomainValidationError(
                 "expected_etag must be non-empty.",
                 code="INVALID_ETAG",
             )
 
+        if not isinstance(mirrors, list) or not 2 <= len(mirrors) <= 16:
+            raise DomainValidationError(
+                "Two to sixteen mirror URLs required.", code="INSUFFICIENT_MIRRORS"
+            )
         unique_mirrors: list[str] = []
         seen_mirrors: set[str] = set()
         for raw_url in mirrors:
             validated_url = (
                 _validate_loopback_test_url(raw_url)
                 if allow_loopback_for_test
-                else validate_public_https_url(raw_url)
+                else _bounded_locator(raw_url)
             )
             if validated_url not in seen_mirrors:
                 seen_mirrors.add(validated_url)
@@ -240,6 +270,7 @@ class MirrorFailoverService:
             "asset_key": cleaned_asset_key,
             "expected_etag": cleaned_etag,
             "mirrors": unique_mirrors,
+            "actor_id": cleaned_actor,
         }
 
         hit = self._db.check_idempotency(
@@ -271,7 +302,7 @@ class MirrorFailoverService:
                 ewma_latency_ms, failover_count, last_swap_ms, anomaly_score,
                 status, version, deleted, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 0, 0.0, 0.0, 'healthy', 1, 0, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 0, 0.0, 0.0, 'unverified', 1, 0, ?, ?)
             """,
             (
                 pool_id,
@@ -285,7 +316,6 @@ class MirrorFailoverService:
                 now,
             ),
         )
-        self._db.conn.commit()
 
         record = self.get_pool(cleaned_tenant, pool_id)
 
@@ -310,7 +340,7 @@ class MirrorFailoverService:
                 "manifest_signature_hex": manifest_sig,
                 "active_mirror_url": active_mirror,
                 "mirror_count": len(unique_mirrors),
-                "status": "healthy",
+                "status": "unverified",
                 "version": 1,
                 "actor_id": cleaned_actor,
             },
@@ -400,6 +430,7 @@ class MirrorFailoverService:
             for row in rows
         ]
 
+    @_atomic
     def record_probe_or_failover(
         self,
         tenant_id: str,
@@ -425,12 +456,22 @@ class MirrorFailoverService:
                 current_version=current_version,
             )
 
-        if observed_latency_ms < 0.0:
+        if not _valid_latency(observed_latency_ms):
             raise DomainValidationError(
                 "observed_latency_ms must be non-negative.",
                 code="INVALID_LATENCY",
             )
 
+        if type(upstream_failed) is not bool or (
+            http_status is not None
+            and (type(http_status) is not int or not 100 <= http_status <= 599)
+        ):
+            raise DomainValidationError("Invalid probe status.", code="INVALID_PROBE")
+        if not isinstance(observed_etag, str) or len(observed_etag) > 256:
+            raise DomainValidationError("Invalid observed ETag.", code="INVALID_ETAG")
+        if http_status is not None and not 200 <= http_status < 300:
+            upstream_failed = True
+        self.verify_mirror_manifest(tenant_id, pool_id)
         prev_ewma = float(row["ewma_latency_ms"])
         new_ewma = compute_ewma(prev_ewma, observed_latency_ms)
         baseline = (
@@ -516,7 +557,6 @@ class MirrorFailoverService:
                 healthy=False,
                 created_at=now,
             )
-            self._db.conn.commit()
 
             self._db.append_usage_ledger(
                 tenant_id=tenant_id,
@@ -545,7 +585,7 @@ class MirrorFailoverService:
                     "anomaly_score": anomaly_score,
                     "failover_count": new_failover_count,
                     "last_swap_ms": swap_ms,
-                    "within_sla": swap_ms < SWAP_SLA_MS,
+                    "local_selection_ms": swap_ms,
                     "status": updated["status"],
                     "version": updated["version"],
                     "actor_id": actor_id,
@@ -590,7 +630,6 @@ class MirrorFailoverService:
             healthy=True,
             created_at=now,
         )
-        self._db.conn.commit()
 
         self._db.append_usage_ledger(
             tenant_id=tenant_id,
@@ -632,7 +671,11 @@ class MirrorFailoverService:
         allow_loopback_for_test: bool = False,
     ) -> dict[str, Any]:
         """Send an async aiohttp HEAD probe to the active mirror and record health or failover."""
-        if timeout_seconds <= 0.0:
+        if not allow_loopback_for_test:
+            raise SSRFBlockedError(
+                "External mirror probes require a separately configured trusted transport."
+            )
+        if type(timeout_seconds) not in (int, float) or not 0 < timeout_seconds <= 10:
             raise DomainValidationError(
                 "timeout_seconds must be positive.",
                 code="INVALID_TIMEOUT",
@@ -647,6 +690,7 @@ class MirrorFailoverService:
                 current_version=current_version,
             )
 
+        self.verify_mirror_manifest(tenant_id, pool_id)
         raw_target_url = str(row["active_mirror_url"])
         target_url = (
             _validate_loopback_test_url(raw_target_url)
@@ -669,7 +713,7 @@ class MirrorFailoverService:
                 ) as response:
                     http_status = int(response.status)
                     observed_etag = response.headers.get("ETag", "").strip().strip('"')
-                    upstream_failed = http_status >= 400
+                    upstream_failed = not 200 <= http_status < 300
             else:
                 async with (
                     aiohttp.ClientSession(timeout=timeout) as owned_session,
@@ -681,7 +725,7 @@ class MirrorFailoverService:
                 ):
                     http_status = int(response.status)
                     observed_etag = response.headers.get("ETag", "").strip().strip('"')
-                    upstream_failed = http_status >= 400
+                    upstream_failed = not 200 <= http_status < 300
         except (aiohttp.ClientError, TimeoutError):
             http_status = 503
             observed_etag = ""
@@ -699,6 +743,7 @@ class MirrorFailoverService:
             http_status=http_status,
         )
 
+    @_atomic
     def delete_pool(
         self,
         tenant_id: str,
@@ -736,7 +781,6 @@ class MirrorFailoverService:
                 f"Concurrent delete conflict for mirror pool '{pool_id}'.",
                 current_version=current_version,
             )
-        self._db.conn.commit()
 
         self._db.emit_cloudevent(
             tenant_id=tenant_id,
