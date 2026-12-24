@@ -140,6 +140,17 @@ CREATE TABLE IF NOT EXISTS svd_b1_hf_shards (
 CREATE INDEX IF NOT EXISTS idx_svd_b1_hf_shards_repo
     ON svd_b1_hf_shards (tenant_id, repo_id, deleted);
 
+CREATE TABLE IF NOT EXISTS svd_b1_f44_shard_evidence (
+    tenant_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    byte_count INTEGER,
+    evidence_source TEXT,
+    safetensors_structure_checked INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, job_id),
+    FOREIGN KEY (tenant_id, job_id) REFERENCES svd_b1_hf_shards (tenant_id, job_id) ON DELETE CASCADE
+);
+
 -- R13-F45: BLAKE3 Content-Hash Deduplicator Chunk Index
 CREATE TABLE IF NOT EXISTS svd_b1_blake3_chunks (
     chunk_id TEXT NOT NULL,
