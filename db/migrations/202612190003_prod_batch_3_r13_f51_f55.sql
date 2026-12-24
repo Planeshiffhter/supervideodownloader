@@ -54,10 +54,10 @@ CREATE TABLE IF NOT EXISTS svd_b3_geo_bindings (
     sidecar_url TEXT NOT NULL,
     target_region TEXT NOT NULL,
     allowed_regions_json TEXT NOT NULL,
-    route_mode TEXT NOT NULL DEFAULT 'r28_geo_egress',
-    estimated_gain_pct REAL NOT NULL DEFAULT 42.0,
+    route_mode TEXT NOT NULL DEFAULT 'blocked',
+    estimated_gain_pct REAL NOT NULL DEFAULT 0.0,
     last_latency_ms REAL NOT NULL DEFAULT 0.0,
-    status TEXT NOT NULL DEFAULT 'active',
+    status TEXT NOT NULL DEFAULT 'review_pending',
     version INTEGER NOT NULL DEFAULT 1,
     deleted INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
@@ -232,3 +232,48 @@ CREATE TABLE IF NOT EXISTS svd_b3_queued_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_svd_b3_queued_jobs_shaper
     ON svd_b3_queued_jobs (tenant_id, shaper_id, status);
+
+-- F51 local configuration policy receipts are NOT route or location evidence.
+CREATE TABLE IF NOT EXISTS svd_b3_f51_policy_reviews (
+    review_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    declared_region TEXT NOT NULL,
+    policy_sha256 TEXT NOT NULL,
+    configured_region TEXT NOT NULL,
+    matches_policy INTEGER NOT NULL CHECK (matches_policy IN (0,1)),
+    created_at TEXT NOT NULL,
+    UNIQUE(tenant_id, actor_id, request_key)
+);
+
+-- F52 newly provisioned private intake, legacy portals are not authorized.
+CREATE TABLE IF NOT EXISTS svd_b3_f52_owners (
+    portal_id TEXT PRIMARY KEY REFERENCES svd_b3_portals(portal_id) ON DELETE CASCADE,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    portal_slug TEXT NOT NULL,
+    UNIQUE(tenant_id, actor_id, portal_slug)
+);
+CREATE TABLE IF NOT EXISTS svd_b3_f52_held (
+    upload_id TEXT PRIMARY KEY REFERENCES svd_b3_portal_uploads(upload_record_id) ON DELETE CASCADE,
+    portal_id TEXT NOT NULL REFERENCES svd_b3_portals(portal_id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    payload BLOB,
+    UNIQUE(portal_id, filename)
+);
+
+-- F53 new owner-scoped policies and bounded receipt provenance; no release.
+CREATE TABLE IF NOT EXISTS svd_b3_f53_owners (
+    policy_id TEXT PRIMARY KEY REFERENCES svd_b3_malware_policies(policy_id) ON DELETE CASCADE,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS svd_b3_f53_receipts (
+    verdict_id TEXT PRIMARY KEY REFERENCES svd_b3_scan_verdicts(verdict_id) ON DELETE CASCADE,
+    policy_id TEXT NOT NULL REFERENCES svd_b3_malware_policies(policy_id) ON DELETE CASCADE,
+    request_key TEXT,
+    source_upload_id TEXT,
+    byte_length INTEGER NOT NULL,
+    UNIQUE(policy_id, request_key)
+);

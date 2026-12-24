@@ -61,7 +61,7 @@ def test_inspect_media_header_magic_bytes() -> None:
     assert inspect_media_header(b"\xff\xfe\x00\x01\x02") == "unknown"
 
 
-def test_mp4_and_webm_allowed_with_telemetry(
+def test_mp4_and_webm_held_with_local_telemetry(
     db: Batch3SqliteDatabase, service: PreTransferMalwareGateService
 ) -> None:
     status, policy = service.create_policy(
@@ -87,7 +87,7 @@ def test_mp4_and_webm_allowed_with_telemetry(
     assert after_mp4["version"] == 2
     assert after_mp4["total_scanned"] == 1
     assert after_mp4["total_quarantined"] == 0
-    assert after_mp4["latest_verdict"]["verdict"] == "allow"
+    assert after_mp4["latest_verdict"]["verdict"] == "held_pending_scan"
     assert after_mp4["latest_verdict"]["detected_container"] == "mp4"
     assert after_mp4["latest_verdict"]["matched_rules"] == []
     assert after_mp4["latest_verdict"]["sha256_hex"] == sha256_hex(MP4_SAMPLE)
@@ -104,15 +104,17 @@ def test_mp4_and_webm_allowed_with_telemetry(
     assert after_webm["version"] == 3
     assert after_webm["total_scanned"] == 2
     assert after_webm["total_quarantined"] == 0
-    assert after_webm["latest_verdict"]["verdict"] == "allow"
+    assert after_webm["latest_verdict"]["verdict"] == "held_pending_scan"
     assert after_webm["latest_verdict"]["detected_container"] == "webm"
 
-    verdicts = service.list_verdicts("tenant-a", policy["policy_id"])
+    verdicts = service.list_verdicts(
+        "tenant-a", policy["policy_id"], actor_id="actor-1"
+    )
     assert len(verdicts) == 2
 
     usage = db.sum_usage_ledger(tenant_id="tenant-a", feature_id=FEATURE_ID)
-    assert usage["units_consumed"] == 3
-    assert usage["bytes_transferred"] == len(MP4_SAMPLE) + len(WEBM_SAMPLE)
+    assert usage["units_consumed"] == 0
+    assert usage["bytes_transferred"] == 0
     assert usage["bytes_saved"] == 0
 
     events = db.list_cloudevents(tenant_id="tenant-a")
@@ -196,7 +198,8 @@ def test_yara_pattern_quarantine(service: PreTransferMalwareGateService) -> None
     )
     assert res["latest_verdict"]["verdict"] == "quarantine"
     assert res["latest_verdict"]["detected_container"] == "mp4"
-    assert "yara:SUSPICIOUS_SHELL_PAYLOAD" in res["latest_verdict"]["matched_rules"]
+    assert "rule:literal_marker:1" in res["latest_verdict"]["matched_rules"]
+    assert not res["latest_verdict"]["full_malware_scan"]
     assert res["total_quarantined"] == 1
 
 
@@ -327,7 +330,7 @@ def test_idempotency_replay_and_conflict(
     assert status_1 == 201
     assert status_2 == 201
     assert body_1["policy_id"] == body_2["policy_id"]
-    assert len(service.list_policies("tenant-a")) == 1
+    assert len(service.list_policies("tenant-a", "actor-1")) == 1
 
     with pytest.raises(DomainValidationError) as exc_info:
         service.create_policy(
@@ -395,11 +398,13 @@ def test_cross_tenant_isolation(service: PreTransferMalwareGateService) -> None:
         expected_version=1,
     )
 
-    assert service.list_policies("tenant-b") == []
-    assert service.list_verdicts("tenant-b", policy["policy_id"]) == []
+    assert service.list_policies("tenant-b", "actor-b") == []
+    assert (
+        service.list_verdicts("tenant-b", policy["policy_id"], actor_id="actor-b") == []
+    )
 
     with pytest.raises(ResourceNotFoundError):
-        service.get_policy("tenant-b", policy["policy_id"])
+        service.get_policy("tenant-b", policy["policy_id"], actor_id="actor-b")
 
     with pytest.raises(ResourceNotFoundError):
         service.scan_file_bytes(
@@ -437,10 +442,13 @@ def test_cascading_delete_preserves_immutable_usage_ledger(
         file_bytes=EICAR_SIGNATURE,
         expected_version=1,
     )
-    assert len(service.list_verdicts("tenant-a", policy["policy_id"])) == 1
+    assert (
+        len(service.list_verdicts("tenant-a", policy["policy_id"], actor_id="actor-1"))
+        == 1
+    )
     usage_before = db.sum_usage_ledger(tenant_id="tenant-a", feature_id=FEATURE_ID)
-    assert usage_before["units_consumed"] == 2
-    assert usage_before["bytes_saved"] == len(EICAR_SIGNATURE)
+    assert usage_before["units_consumed"] == 0
+    assert usage_before["bytes_saved"] == 0
 
     deleted = service.delete_policy(
         "tenant-a",
@@ -450,10 +458,12 @@ def test_cascading_delete_preserves_immutable_usage_ledger(
     )
     assert deleted == {"deleted": True, "policy_id": policy["policy_id"]}
 
-    assert service.list_policies("tenant-a") == []
-    assert service.list_verdicts("tenant-a", policy["policy_id"]) == []
+    assert service.list_policies("tenant-a", "actor-1") == []
+    assert (
+        service.list_verdicts("tenant-a", policy["policy_id"], actor_id="actor-1") == []
+    )
     with pytest.raises(ResourceNotFoundError):
-        service.get_policy("tenant-a", policy["policy_id"])
+        service.get_policy("tenant-a", policy["policy_id"], actor_id="actor-1")
 
     row = db.conn.execute(
         "SELECT COUNT(*) AS cnt FROM svd_b3_scan_verdicts WHERE policy_id = ?",
