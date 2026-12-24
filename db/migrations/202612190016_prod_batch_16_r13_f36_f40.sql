@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_platform_certifications_f40 (
     tests_passed INTEGER NOT NULL,
     manifest_sha256 TEXT NOT NULL,
     attestation_hmac TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'certified',
+    status TEXT NOT NULL DEFAULT 'legacy_unverified',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
