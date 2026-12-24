@@ -54,6 +54,7 @@ def create_application(
     f48_review: bool = False,
     f49_review: bool = False,
     f50_review: bool = False,
+    f51_review: bool = False,
 ) -> web.Application:
     """Build the app; failed migrations prevent the listener from starting."""
     app = web.Application()
@@ -407,4 +408,14 @@ def create_application(
                 "The F50 review requires a build containing the F50 feature."
             ) from error
         configure_f50(app, database)
+    if f51_review:
+        try:
+            from core.prod_batch3.f51_runtime import configure_f51
+        except ModuleNotFoundError as error:
+            if error.name != "core.prod_batch3.f51_runtime":
+                raise
+            raise FeatureUnavailableError(
+                "The F51 review requires a build containing the F51 feature."
+            ) from error
+        configure_f51(app, database)
     return app
