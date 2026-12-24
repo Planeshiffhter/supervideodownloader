@@ -280,3 +280,30 @@ CREATE TABLE IF NOT EXISTS svd_b2_f48_retained_segments (
     payload BLOB NOT NULL CHECK(length(payload) BETWEEN 33 AND 1048576),
     FOREIGN KEY(segment_id) REFERENCES svd_b2_live_segments(segment_id)
 );
+
+-- F49 opaque client-encrypted bytes, separate from legacy server-key claims.
+CREATE TABLE IF NOT EXISTS svd_b2_f49_streams (
+    stream_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    client_key_id TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    ciphertext_bytes INTEGER NOT NULL DEFAULT 0,
+    retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(tenant_id,actor_id,client_key_id)
+);
+CREATE INDEX IF NOT EXISTS idx_b2_f49_owner ON svd_b2_f49_streams(tenant_id,actor_id,retired);
+CREATE TABLE IF NOT EXISTS svd_b2_f49_chunks (
+    stream_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL CHECK(chunk_index BETWEEN 1 AND 4096),
+    nonce BLOB NOT NULL CHECK(length(nonce)=12),
+    ciphertext BLOB NOT NULL CHECK(length(ciphertext) BETWEEN 17 AND 262160),
+    ciphertext_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(stream_id,chunk_index),
+    UNIQUE(stream_id,nonce),
+    FOREIGN KEY(stream_id) REFERENCES svd_b2_f49_streams(stream_id)
+);

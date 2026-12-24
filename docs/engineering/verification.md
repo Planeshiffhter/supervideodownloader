@@ -679,3 +679,22 @@ token hash or payload is returned. Synthetic box fixtures verify structural
 moof/mfhd/mdat checking, not playable media, codec/timing integrity or
 ingest-to-edit latency. Actual authorized live capture, crash-safe growing-file
 projection, full ISO BMFF parser, edit UI, scanner/release and staging remain open.
+
+### R13-F49 client-owned opaque ciphertext
+
+Compose F49 with this foundation. Run `node --test scripts/ci/f49_client.test.mjs`
+and `python -m scripts.ci.smoke_f49_foundation`. Opt-in
+`serve --database PATH --f49-review` mounts administrator-key-authenticated
+local stream creation, owner-specific chunk POST/GET and retirement under
+`/api/v2/supervideodownloader/client-side-e2ee-streaming/streams`.
+Use a fresh client-only AES-256-GCM key per stream, with a separate random
+client key label. Actual WebCrypto uses bound tenant/actor/stream/key/index AAD;
+the server sees only opaque ciphertext and nonce, not key/plaintext. It checks
+bounded encoding, exact ciphertext digest, contiguous index, nonce uniqueness
+within stream, replay, owner scope and atomic legacy-free persistence.
+A client, not the server, verifies AEAD authentication.
+No server encrypt/decrypt or KMS rotation; legacy mislabeled envelopes are not
+adopted. Retired active ciphertext rows are removed, not a claim of physical
+erasure or backup crypto-shredding. Client key persistence/recovery, recipient
+sharing, independently audited end-to-end protocol, UI and measured CPU/hosted
+acceptance remain open.
