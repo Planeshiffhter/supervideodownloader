@@ -66,11 +66,11 @@ def test_new_chunk_ingest_persists_dual_hash_ledger_and_cloudevent(
     assert record["version"] == 1
     assert record["deleted"] is False
 
-    fetched = service.get_chunk("tenant-alpha", record["chunk_id"])
+    fetched = service.get_chunk("tenant-alpha", record["chunk_id"], actor_id="actor-1")
     assert fetched["chunk_id"] == record["chunk_id"]
     assert fetched["sha256_hex"] == record["sha256_hex"]
 
-    listed = service.list_chunks("tenant-alpha")
+    listed = service.list_chunks("tenant-alpha", actor_id="actor-1")
     assert len(listed) == 1
     assert listed[0]["chunk_id"] == record["chunk_id"]
 
@@ -82,16 +82,16 @@ def test_new_chunk_ingest_persists_dual_hash_ledger_and_cloudevent(
     assert events[0]["subject"] == record["chunk_id"]
     assert len(events[0]["signature"]) == 64
 
-    summary = service.get_savings_summary("tenant-alpha")
+    summary = service.get_savings_summary("tenant-alpha", actor_id="actor-1")
     assert summary["feature_id"] == FEATURE_ID
-    assert summary["bytes_transferred"] == len(payload)
+    assert summary["bytes_transferred"] == 0
     assert summary["bytes_saved"] == 0
-    assert summary["savings_ratio_pct"] == 0.0
+    assert summary["savings_ratio_pct"] is None
     assert summary["active_chunks"] == 1
     assert summary["total_references"] == 1
 
 
-def test_cross_job_deduplication_saves_at_least_35_percent_bytes(
+def test_same_actor_repeat_matches_without_claiming_network_savings(
     service: Blake3DeduplicatorService,
     dedup_db: Batch1SqliteDatabase,
 ) -> None:
@@ -100,18 +100,18 @@ def test_cross_job_deduplication_saves_at_least_35_percent_bytes(
     for idx, chunk in enumerate(job1_chunks):
         status, rec = service.ingest_chunk(
             "tenant-media",
-            "job-1",
+            "owner",
             data_bytes=chunk,
             storage_uri=f"s3://svd-chunks/job1/part-{idx}.bin",
         )
         assert status == 201
         assert rec["deduplicated"] is False
 
-    # Job 2 reuses 4 of 5 chunks from Job 1 and adds 1 brand-new chunk -> 4/10 = 40% saved.
+    # An independent job by the same actor repeats 4 chunks; only local metadata is matched.
     for idx in range(4):
         status, rec = service.ingest_chunk(
             "tenant-media",
-            "job-2",
+            "owner",
             data_bytes=job1_chunks[idx],
             storage_uri=f"s3://svd-chunks/job2/part-{idx}.bin",
         )
@@ -122,19 +122,19 @@ def test_cross_job_deduplication_saves_at_least_35_percent_bytes(
 
     status_new, rec_new = service.ingest_chunk(
         "tenant-media",
-        "job-2",
+        "owner",
         data_bytes=b"\xff" * chunk_size,
         storage_uri="s3://svd-chunks/job2/part-new.bin",
     )
     assert status_new == 201
     assert rec_new["deduplicated"] is False
 
-    summary = service.get_savings_summary("tenant-media")
-    assert summary["bytes_transferred"] == 6 * chunk_size
-    assert summary["bytes_saved"] == 4 * chunk_size
+    summary = service.get_savings_summary("tenant-media", actor_id="owner")
+    assert summary["bytes_transferred"] == 0
+    assert summary["bytes_saved"] == 0
+    assert summary["repeated_local_bytes"] == 4 * chunk_size
     assert summary["total_logical_bytes"] == 10 * chunk_size
-    assert summary["savings_ratio_pct"] == 40.0
-    assert summary["savings_ratio_pct"] >= 35.0
+    assert summary["savings_ratio_pct"] is None
     assert summary["active_chunks"] == 6
     assert summary["total_references"] == 10
 
@@ -146,35 +146,29 @@ def test_cross_job_deduplication_saves_at_least_35_percent_bytes(
     assert len(dedup_events) == 4
 
 
-def test_sha256_collision_rejection_blocks_forged_blake3_match(
-    service: Blake3DeduplicatorService,
-) -> None:
-    forced_b3 = "a" * 64
-    status, original = service.ingest_chunk(
-        "tenant-sec",
-        "actor-a",
-        data_bytes=b"authentic-video-frame-payload",
-        storage_uri="s3://svd-chunks/sec/original.bin",
-        blake3_hex_override=forced_b3,
+def test_sha256_collision_rejection_blocks_inconsistent_stored_digest(
+    service, dedup_db
+):
+    _, original = service.ingest_chunk(
+        "tenant-sec", "actor-a", data_bytes=b"fixture", storage_uri="s3://fixture/chunk"
     )
-    assert status == 201
-    assert original["blake3_hex"] == forced_b3
-
+    dedup_db.conn.execute(
+        "UPDATE svd_b1_f45_hash_receipts SET sha256_hex=? WHERE chunk_id=?",
+        ("a" * 64, original["chunk_id"]),
+    )
+    dedup_db.conn.commit()
     with pytest.raises(DomainValidationError) as exc_info:
         service.ingest_chunk(
             "tenant-sec",
-            "actor-b",
-            data_bytes=b"tampered-colliding-frame-payload",
-            storage_uri="s3://svd-chunks/sec/collision.bin",
-            blake3_hex_override=forced_b3,
+            "actor-a",
+            data_bytes=b"fixture",
+            storage_uri="s3://fixture/chunk",
         )
-
     assert exc_info.value.code == "HASH_COLLISION_DETECTED"
-    assert "SHA-256" in str(exc_info.value)
-
-    unchanged = service.get_chunk("tenant-sec", original["chunk_id"])
-    assert unchanged["ref_count"] == 1
-    assert unchanged["version"] == 1
+    unchanged = service.get_chunk(
+        "tenant-sec", original["chunk_id"], actor_id="actor-a"
+    )
+    assert unchanged["ref_count"] == 1 and unchanged["version"] == 1
 
 
 def test_idempotency_replay_returns_cached_response_without_double_counting(
@@ -200,14 +194,13 @@ def test_idempotency_replay_returns_cached_response_without_double_counting(
     assert status2 == 201
     assert body2 == body1
 
-    chunk = service.get_chunk("tenant-idem", body1["chunk_id"])
+    chunk = service.get_chunk("tenant-idem", body1["chunk_id"], actor_id="actor-1")
     assert chunk["ref_count"] == 1
     assert chunk["version"] == 1
 
-    summary = service.get_savings_summary("tenant-idem")
-    assert summary["bytes_transferred"] == len(payload)
+    summary = service.get_savings_summary("tenant-idem", actor_id="actor-1")
+    assert summary["bytes_transferred"] == 0
     assert summary["bytes_saved"] == 0
-    assert summary["ledger_entries"] == 1
 
     with pytest.raises(DomainValidationError) as conflict_exc:
         service.ingest_chunk(
@@ -246,13 +239,16 @@ def test_cross_tenant_isolation_prevents_dedup_and_reads_across_tenants(
     assert rec_b["chunk_id"] != rec_a["chunk_id"]
     assert rec_b["ref_count"] == 1
 
-    assert service.get_savings_summary("tenant-b")["bytes_saved"] == 0
-    assert service.get_savings_summary("tenant-b")["bytes_transferred"] == len(
-        shared_payload
+    assert (
+        service.get_savings_summary("tenant-b", actor_id="actor-b")["bytes_saved"] == 0
+    )
+    assert (
+        service.get_savings_summary("tenant-b", actor_id="actor-b")["bytes_transferred"]
+        == 0
     )
 
     with pytest.raises(ResourceNotFoundError):
-        service.get_chunk("tenant-b", rec_a["chunk_id"])
+        service.get_chunk("tenant-b", rec_a["chunk_id"], actor_id="actor-b")
 
     with pytest.raises(ResourceNotFoundError):
         service.delete_chunk(
@@ -274,7 +270,7 @@ def test_soft_delete_optimistic_lock_no_resurrection_and_immutable_ledger(
 
     status2, rec2 = service.ingest_chunk(
         "tenant-del",
-        "actor-2",
+        "actor-1",
         data_bytes=payload,
         storage_uri="s3://svd-chunks/del/c2.bin",
     )
@@ -295,25 +291,25 @@ def test_soft_delete_optimistic_lock_no_resurrection_and_immutable_ledger(
     assert deleted["version"] == 3
 
     # Soft-deleted chunk cannot be read, listed, or re-deleted.
-    assert service.list_chunks("tenant-del") == []
+    assert service.list_chunks("tenant-del", actor_id="actor-1") == []
     with pytest.raises(ResourceNotFoundError):
-        service.get_chunk("tenant-del", rec1["chunk_id"])
+        service.get_chunk("tenant-del", rec1["chunk_id"], actor_id="actor-1")
     with pytest.raises(ResourceNotFoundError):
         service.delete_chunk(
             "tenant-del", "actor-1", rec1["chunk_id"], expected_version=3
         )
 
     # Usage ledger is immutable and never refunded by DELETE.
-    summary_after_delete = service.get_savings_summary("tenant-del")
-    assert summary_after_delete["bytes_transferred"] == len(payload)
-    assert summary_after_delete["bytes_saved"] == len(payload)
-    assert summary_after_delete["savings_ratio_pct"] == 50.0
+    summary_after_delete = service.get_savings_summary("tenant-del", actor_id="actor-1")
+    assert summary_after_delete["bytes_transferred"] == 0
+    assert summary_after_delete["bytes_saved"] == 0
+    assert summary_after_delete["savings_ratio_pct"] is None
     assert summary_after_delete["active_chunks"] == 0
 
     # Re-ingesting identical bytes after soft-delete creates a new chunk_id cleanly (no resurrection).
     status3, rec3 = service.ingest_chunk(
         "tenant-del",
-        "actor-3",
+        "actor-1",
         data_bytes=payload,
         storage_uri="s3://svd-chunks/del/c3.bin",
     )

@@ -1,13 +1,14 @@
-"""Feature R13-F45: BLAKE3 Content-Hash Deduplicator with SHA-256 collision confirmation."""
+"""F45: private local dual-hash metadata receipts, never storage or release grants."""
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import re
 import secrets
 import sqlite3
+from contextlib import contextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 from core.prod_batch1.repositories import (
     Batch1SqliteDatabase,
@@ -22,98 +23,102 @@ from core.prod_batch1.repositories import (
 )
 
 try:
-    import blake3 as _blake3_module  # type: ignore[import-not-found]
+    import blake3 as _blake3_module
 except ImportError:
     _blake3_module = None
 
 FEATURE_ID = "R13-F45"
 CLOUDEVENT_TYPE = "com.aether.r13.blake3_content_hash_deduplicator.v1"
-_BLAKE2B_PERSON = b"svd-r13-f45-b3"
-_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://\S+$")
-
-__all__ = [
-    "CLOUDEVENT_TYPE",
-    "FEATURE_ID",
-    "Blake3DeduplicatorService",
-    "compute_blake3_hex",
-]
+MAX_CHUNK = 8 * 1024 * 1024
+_TABLE = "svd_b1_f45_hash_receipts"
 
 
 def compute_blake3_hex(data: bytes) -> str:
-    """Compute a 256-bit BLAKE3 digest, falling back to keyed BLAKE2b-256."""
-    if _blake3_module is not None:
-        return str(_blake3_module.blake3(data).hexdigest())
-    return hashlib.blake2b(data, digest_size=32, person=_BLAKE2B_PERSON).hexdigest()
+    if _blake3_module is None:
+        raise DomainValidationError("BLAKE3 is unavailable.", code="BLAKE3_UNAVAILABLE")
+    return _blake3_module.blake3(data).hexdigest()
 
 
-def _require_non_empty(value: str, field_name: str, *, code: str) -> str:
-    if not isinstance(value, str) or not value.strip():
+def _identifier(value: str, field: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value):
+        raise DomainValidationError(f"Invalid {field}.", code="INVALID_IDENTIFIER")
+    return value
+
+
+def _uri_digest(value: str) -> str:
+    # The caller's locator is inert and only binds the replay request.
+    try:
+        if (
+            not isinstance(value, str)
+            or len(value) > 2048
+            or not value.isascii()
+            or any(c.isspace() for c in value)
+        ):
+            raise ValueError
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme not in {"s3", "https"}
+            or not parsed.hostname
+            or not parsed.path
+            or not re.fullmatch(r"[A-Za-z0-9.-]+", parsed.netloc)
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError
+    except ValueError:
         raise DomainValidationError(
-            f"{field_name} must be a non-empty string.", code=code
-        )
-    return value.strip()
+            "Invalid inert storage locator.", code="INVALID_STORAGE_URI"
+        ) from None
+    return sha256_hex(value.encode())
 
 
-def _validate_storage_uri(storage_uri: str) -> str:
-    cleaned = _require_non_empty(storage_uri, "storage_uri", code="INVALID_STORAGE_URI")
-    if not _URI_SCHEME_RE.match(cleaned):
-        raise DomainValidationError(
-            "storage_uri must include a valid URI scheme (for example, s3://bucket/key).",
-            code="INVALID_STORAGE_URI",
-        )
-    return cleaned
-
-
-def _validate_hex64(digest: str) -> str:
-    if not isinstance(digest, str) or not _HEX64_RE.match(digest.strip()):
-        raise DomainValidationError(
-            "blake3_hex_override must be a 64-character hexadecimal string.",
-            code="INVALID_HASH",
-        )
-    return digest.strip().lower()
-
-
-def _row_to_chunk_dict(row: sqlite3.Row) -> dict[str, Any]:
-    return {
-        "chunk_id": str(row["chunk_id"]),
-        "tenant_id": str(row["tenant_id"]),
-        "blake3_hex": str(row["blake3_hex"]),
-        "sha256_hex": str(row["sha256_hex"]),
-        "byte_size": int(row["byte_size"]),
-        "ref_count": int(row["ref_count"]),
-        "storage_uri": str(row["storage_uri"]),
-        "version": int(row["version"]),
+def _record(row):
+    return dict(row) | {
         "deleted": bool(row["deleted"]),
-        "created_at": str(row["created_at"]),
-        "updated_at": str(row["updated_at"]),
+        "evidence_source": "local_dual_hash",
+        "storage_verified": False,
+        "release_authorized": False,
+        "network_bytes_saved": 0,
     }
 
 
 class Blake3DeduplicatorService:
-    """Tenant-isolated BLAKE3 content-hash deduplicator backed by SQLite WAL."""
-
-    def __init__(
-        self,
-        db: Batch1SqliteDatabase,
-        limiter: TenantTokenBucketLimiter | None = None,
-        breaker: TenantSlidingCircuitBreaker | None = None,
-    ) -> None:
+    def __init__(self, db: Batch1SqliteDatabase, limiter=None, breaker=None):
         self._db = db
         self._limiter = limiter if limiter is not None else TenantTokenBucketLimiter()
         self._breaker = (
             breaker if breaker is not None else TenantSlidingCircuitBreaker()
         )
 
-    def _guard_tenant(self, tenant_id: str) -> str:
-        clean_tenant = _require_non_empty(tenant_id, "tenant_id", code="INVALID_TENANT")
-        if self._breaker.is_degraded(clean_tenant):
+    def _guard_tenant(self, tenant_id):
+        _identifier(tenant_id, "tenant")
+        if self._breaker.is_degraded(tenant_id):
             raise RateLimitExceededError(
-                f"Deduplicator circuit breaker is open for tenant '{clean_tenant}'.",
-                retry_after_seconds=30.0,
+                "Deduplication circuit is open.", retry_after_seconds=30.0
             )
-        self._limiter.consume(clean_tenant)
-        return clean_tenant
+        self._limiter.consume(tenant_id)
+
+    @contextmanager
+    def _write(self, tenant):
+        try:
+            with self._db.transaction() as conn:
+                yield conn
+        except sqlite3.Error:
+            self._breaker.record_failure(tenant)
+            raise DomainValidationError(
+                "Local receipt persistence failed.", code="STORAGE_WRITE_FAILED"
+            ) from None
+        else:
+            self._breaker.record_success(tenant)
+
+    def _row(self, conn, tenant, actor, chunk):
+        row = conn.execute(
+            f"SELECT * FROM {_TABLE} WHERE tenant_id=? AND actor_id=? AND chunk_id=? AND deleted=0",
+            (tenant, actor, chunk),
+        ).fetchone()
+        if row is None:
+            raise ResourceNotFoundError("Local hash receipt not found.")
+        return row
 
     def ingest_chunk(
         self,
@@ -125,384 +130,187 @@ class Blake3DeduplicatorService:
         blake3_hex_override: str | None = None,
         idempotency_key: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        """Ingest a content chunk with dual-hash (BLAKE3 + SHA-256) collision confirmation."""
-        clean_tenant = self._guard_tenant(tenant_id)
-        clean_actor = _require_non_empty(actor_id, "actor_id", code="INVALID_ACTOR")
-        clean_uri = _validate_storage_uri(storage_uri)
-
-        if not isinstance(data_bytes, (bytes, bytearray, memoryview)):
+        self._guard_tenant(tenant_id)
+        _identifier(actor_id, "actor")
+        locator = _uri_digest(storage_uri)
+        if not isinstance(data_bytes, bytes):
+            raise DomainValidationError("Expected bytes.", code="INVALID_CHUNK_DATA")
+        if not data_bytes:
+            raise DomainValidationError("Empty chunk.", code="EMPTY_CHUNK")
+        if len(data_bytes) > MAX_CHUNK:
             raise DomainValidationError(
-                "data_bytes must be raw bytes.", code="INVALID_CHUNK_DATA"
+                "Chunk exceeds local review limit.", code="CHUNK_TOO_LARGE"
             )
-        raw_bytes = bytes(data_bytes)
-        byte_size = len(raw_bytes)
-        if byte_size == 0:
+        if idempotency_key is not None:
+            _identifier(idempotency_key, "idempotency key")
+            idempotency_key = sha256_hex(f"f45-v2\0{actor_id}\0{idempotency_key}")
+        digest = compute_blake3_hex(data_bytes)
+        if blake3_hex_override is not None and (
+            not isinstance(blake3_hex_override, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", blake3_hex_override)
+            or not hmac.compare_digest(digest, blake3_hex_override.lower())
+        ):
             raise DomainValidationError(
-                "data_bytes must not be empty.", code="EMPTY_CHUNK"
+                "BLAKE3 claim does not match local bytes.", code="INVALID_HASH"
             )
-
-        blake3_digest = (
-            _validate_hex64(blake3_hex_override)
-            if blake3_hex_override is not None
-            else compute_blake3_hex(raw_bytes)
-        )
-        content_sha256 = sha256_hex(raw_bytes)
-
-        request_payload = {
-            "actor_id": clean_actor,
-            "blake3_hex": blake3_digest,
-            "byte_size": byte_size,
-            "sha256_hex": content_sha256,
-            "storage_uri": clean_uri,
+        sha = sha256_hex(data_bytes)
+        size = len(data_bytes)
+        payload = {
+            "actor_id": actor_id,
+            "blake3_hex": digest,
+            "sha256_hex": sha,
+            "byte_size": size,
+            "locator_digest": locator,
+            "receipt_version": 2,
         }
-        hit = self._db.check_idempotency(
-            tenant_id=clean_tenant,
-            feature_id=FEATURE_ID,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-        )
-        if hit is not None:
-            return hit.status, hit.body
-
-        try:
-            existing = self._db.conn.execute(
-                """
-                SELECT chunk_id, tenant_id, blake3_hex, sha256_hex, byte_size,
-                       ref_count, storage_uri, version, deleted, created_at, updated_at
-                FROM svd_b1_blake3_chunks
-                WHERE tenant_id = ? AND blake3_hex = ? AND deleted = 0
-                """,
-                (clean_tenant, blake3_digest),
-            ).fetchone()
-        except sqlite3.Error as exc:
-            self._breaker.record_failure(clean_tenant)
-            raise DomainValidationError(
-                f"Failed to query deduplication index: {exc}",
-                code="STORAGE_QUERY_FAILED",
-            ) from exc
-
-        now = utc_now_iso()
-
-        if existing is not None:
-            if not hmac.compare_digest(str(existing["sha256_hex"]), content_sha256):
-                raise DomainValidationError(
-                    "BLAKE3 collision rejected by SHA-256 confirmation",
-                    code="HASH_COLLISION_DETECTED",
-                )
-
-            chunk_id = str(existing["chunk_id"])
-            current_version = int(existing["version"])
-            try:
-                cursor = self._db.conn.execute(
-                    """
-                    UPDATE svd_b1_blake3_chunks
-                    SET ref_count = ref_count + 1,
-                        version = version + 1,
-                        updated_at = ?
-                    WHERE tenant_id = ? AND chunk_id = ? AND version = ? AND deleted = 0
-                    """,
-                    (now, clean_tenant, chunk_id, current_version),
-                )
-                if cursor.rowcount != 1:
-                    raise OptimisticLockError(
-                        f"Concurrent modification detected for chunk '{chunk_id}'.",
-                        current_version=current_version,
-                    )
-                self._db.conn.commit()
-                updated = self._db.conn.execute(
-                    """
-                    SELECT chunk_id, tenant_id, blake3_hex, sha256_hex, byte_size,
-                           ref_count, storage_uri, version, deleted, created_at, updated_at
-                    FROM svd_b1_blake3_chunks
-                    WHERE tenant_id = ? AND chunk_id = ?
-                    """,
-                    (clean_tenant, chunk_id),
-                ).fetchone()
-            except sqlite3.Error as exc:
-                self._breaker.record_failure(clean_tenant)
-                raise DomainValidationError(
-                    f"Failed to update deduplicated chunk: {exc}",
-                    code="STORAGE_WRITE_FAILED",
-                ) from exc
-
-            self._db.append_usage_ledger(
-                tenant_id=clean_tenant,
+        with self._write(tenant_id) as conn:
+            hit = self._db.check_idempotency(
+                tenant_id=tenant_id,
                 feature_id=FEATURE_ID,
-                resource_id=chunk_id,
-                actor_id=clean_actor,
-                bytes_transferred=0,
-                bytes_saved=byte_size,
-                units_consumed=1,
+                idempotency_key=idempotency_key,
+                request_payload=payload,
             )
-            record = _row_to_chunk_dict(updated)
-            record["deduplicated"] = True
+            if hit is not None:
+                try:
+                    self._row(conn, tenant_id, actor_id, hit.body["chunk_id"])
+                except ResourceNotFoundError:
+                    raise DomainValidationError(
+                        "Receipt is no longer active.", code="STALE_RECEIPT"
+                    ) from None
+                return hit.status, hit.body
+            old = conn.execute(
+                f"SELECT * FROM {_TABLE} WHERE tenant_id=? AND actor_id=? AND blake3_hex=? AND deleted=0",
+                (tenant_id, actor_id, digest),
+            ).fetchone()
+            now = utc_now_iso()
+            if old is not None:
+                if (
+                    not hmac.compare_digest(old["sha256_hex"], sha)
+                    or old["byte_size"] != size
+                ):
+                    raise DomainValidationError(
+                        "BLAKE3 match failed SHA-256/size confirmation.",
+                        code="HASH_COLLISION_DETECTED",
+                    )
+                chunk = old["chunk_id"]
+                conn.execute(
+                    f"UPDATE {_TABLE} SET ref_count=ref_count+1, version=version+1, updated_at=? WHERE tenant_id=? AND chunk_id=?",
+                    (now, tenant_id, chunk),
+                )
+                status = 200
+            else:
+                chunk = "chk_" + secrets.token_hex(16)
+                conn.execute(
+                    f"INSERT INTO {_TABLE} (tenant_id,actor_id,chunk_id,blake3_hex,sha256_hex,byte_size,ref_count,version,deleted,created_at,updated_at) VALUES (?,?,?,?,?,?,1,1,0,?,?)",
+                    (tenant_id, actor_id, chunk, digest, sha, size, now, now),
+                )
+                status = 201
+            record = _record(self._row(conn, tenant_id, actor_id, chunk))
+            record["deduplicated"] = old is not None
+            self._db.append_usage_ledger(
+                tenant_id=tenant_id,
+                feature_id=FEATURE_ID,
+                resource_id=chunk,
+                actor_id=actor_id,
+                bytes_transferred=0,
+                bytes_saved=0,
+                units_consumed=0,
+            )
             event = self._db.emit_cloudevent(
-                tenant_id=clean_tenant,
+                tenant_id=tenant_id,
                 event_type=CLOUDEVENT_TYPE,
-                subject=chunk_id,
+                subject=chunk,
                 data={
-                    "action": "deduplicated",
-                    "actor_id": clean_actor,
-                    "blake3_hex": blake3_digest,
-                    "byte_size": byte_size,
-                    "bytes_saved": byte_size,
-                    "chunk_id": chunk_id,
-                    "deduplicated": True,
-                    "ref_count": record["ref_count"],
-                    "sha256_hex": content_sha256,
-                    "storage_uri": record["storage_uri"],
+                    "action": "local_hash_review",
+                    "actor_id": actor_id,
+                    "deduplicated": old is not None,
                     "version": record["version"],
                 },
             )
-            record["event_id"] = str(event["id"])
+            record["event_id"] = event["id"]
             self._db.save_idempotency(
-                tenant_id=clean_tenant,
+                tenant_id=tenant_id,
                 feature_id=FEATURE_ID,
                 idempotency_key=idempotency_key,
-                request_payload=request_payload,
-                response_status=200,
+                request_payload=payload,
+                response_status=status,
                 response_body=record,
             )
-            self._breaker.record_success(clean_tenant)
-            return 200, record
+        return status, record
 
-        chunk_id = f"chk_{secrets.token_hex(8)}"
-        try:
-            # Prune any previously soft-deleted tombstone holding the unique (tenant_id, blake3_hex) key.
-            self._db.conn.execute(
-                """
-                DELETE FROM svd_b1_blake3_chunks
-                WHERE tenant_id = ? AND blake3_hex = ? AND deleted = 1
-                """,
-                (clean_tenant, blake3_digest),
+    def get_chunk(self, tenant_id: str, chunk_id: str, *, actor_id: str):
+        return _record(
+            self._row(
+                self._db.conn,
+                _identifier(tenant_id, "tenant"),
+                _identifier(actor_id, "actor"),
+                _identifier(chunk_id, "chunk"),
             )
-            self._db.conn.execute(
-                """
-                INSERT INTO svd_b1_blake3_chunks (
-                    chunk_id, tenant_id, blake3_hex, sha256_hex, byte_size,
-                    ref_count, storage_uri, version, deleted, created_at, updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, 1, ?, 1, 0, ?, ?)
-                """,
-                (
-                    chunk_id,
-                    clean_tenant,
-                    blake3_digest,
-                    content_sha256,
-                    byte_size,
-                    clean_uri,
-                    now,
-                    now,
-                ),
-            )
-            self._db.conn.commit()
-            inserted = self._db.conn.execute(
-                """
-                SELECT chunk_id, tenant_id, blake3_hex, sha256_hex, byte_size,
-                       ref_count, storage_uri, version, deleted, created_at, updated_at
-                FROM svd_b1_blake3_chunks
-                WHERE tenant_id = ? AND chunk_id = ?
-                """,
-                (clean_tenant, chunk_id),
-            ).fetchone()
-        except sqlite3.Error as exc:
-            self._breaker.record_failure(clean_tenant)
-            raise DomainValidationError(
-                f"Failed to persist new chunk: {exc}",
-                code="STORAGE_WRITE_FAILED",
-            ) from exc
+        )
 
-        self._db.append_usage_ledger(
-            tenant_id=clean_tenant,
-            feature_id=FEATURE_ID,
-            resource_id=chunk_id,
-            actor_id=clean_actor,
-            bytes_transferred=byte_size,
-            bytes_saved=0,
-            units_consumed=1,
-        )
-        record = _row_to_chunk_dict(inserted)
-        record["deduplicated"] = False
-        event = self._db.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=CLOUDEVENT_TYPE,
-            subject=chunk_id,
-            data={
-                "action": "ingested",
-                "actor_id": clean_actor,
-                "blake3_hex": blake3_digest,
-                "byte_size": byte_size,
-                "bytes_transferred": byte_size,
-                "chunk_id": chunk_id,
-                "deduplicated": False,
-                "ref_count": record["ref_count"],
-                "sha256_hex": content_sha256,
-                "storage_uri": clean_uri,
-                "version": record["version"],
-            },
-        )
-        record["event_id"] = str(event["id"])
-        self._db.save_idempotency(
-            tenant_id=clean_tenant,
-            feature_id=FEATURE_ID,
-            idempotency_key=idempotency_key,
-            request_payload=request_payload,
-            response_status=201,
-            response_body=record,
-        )
-        self._breaker.record_success(clean_tenant)
-        return 201, record
-
-    def list_chunks(self, tenant_id: str) -> list[dict[str, Any]]:
-        """List all active (non-deleted) chunks for a tenant."""
-        clean_tenant = _require_non_empty(tenant_id, "tenant_id", code="INVALID_TENANT")
+    def list_chunks(self, tenant_id: str, *, actor_id: str):
         rows = self._db.conn.execute(
-            """
-            SELECT chunk_id, tenant_id, blake3_hex, sha256_hex, byte_size,
-                   ref_count, storage_uri, version, deleted, created_at, updated_at
-            FROM svd_b1_blake3_chunks
-            WHERE tenant_id = ? AND deleted = 0
-            ORDER BY created_at ASC, chunk_id ASC
-            """,
-            (clean_tenant,),
+            f"SELECT * FROM {_TABLE} WHERE tenant_id=? AND actor_id=? AND deleted=0 ORDER BY created_at, chunk_id LIMIT 250",
+            (_identifier(tenant_id, "tenant"), _identifier(actor_id, "actor")),
         ).fetchall()
-        return [_row_to_chunk_dict(row) for row in rows]
+        return [_record(row) for row in rows]
 
-    def get_chunk(self, tenant_id: str, chunk_id: str) -> dict[str, Any]:
-        """Fetch a single active chunk scoped strictly to tenant_id."""
-        clean_tenant = _require_non_empty(tenant_id, "tenant_id", code="INVALID_TENANT")
-        clean_chunk = _require_non_empty(chunk_id, "chunk_id", code="INVALID_CHUNK_ID")
+    def get_savings_summary(self, tenant_id: str, *, actor_id: str):
         row = self._db.conn.execute(
-            """
-            SELECT chunk_id, tenant_id, blake3_hex, sha256_hex, byte_size,
-                   ref_count, storage_uri, version, deleted, created_at, updated_at
-            FROM svd_b1_blake3_chunks
-            WHERE tenant_id = ? AND chunk_id = ? AND deleted = 0
-            """,
-            (clean_tenant, clean_chunk),
-        ).fetchone()
-        if row is None:
-            raise ResourceNotFoundError(
-                f"Chunk '{clean_chunk}' not found for tenant '{clean_tenant}'."
-            )
-        return _row_to_chunk_dict(row)
-
-    def get_savings_summary(self, tenant_id: str) -> dict[str, Any]:
-        """Compute exact transfer, savings, and savings ratio from the immutable usage ledger."""
-        clean_tenant = _require_non_empty(tenant_id, "tenant_id", code="INVALID_TENANT")
-        ledger = self._db.sum_usage_ledger(
-            tenant_id=clean_tenant, feature_id=FEATURE_ID
-        )
-        bytes_transferred = ledger["bytes_transferred"]
-        bytes_saved = ledger["bytes_saved"]
-        total_logical_bytes = bytes_transferred + bytes_saved
-        savings_ratio_pct = (
-            round((bytes_saved / total_logical_bytes) * 100.0, 2)
-            if total_logical_bytes > 0
-            else 0.0
-        )
-        stats = self._db.conn.execute(
-            """
-            SELECT COUNT(*) AS active_chunks,
-                   COALESCE(SUM(ref_count), 0) AS total_references
-            FROM svd_b1_blake3_chunks
-            WHERE tenant_id = ? AND deleted = 0
-            """,
-            (clean_tenant,),
+            f"""SELECT COUNT(*) AS active,
+                COALESCE(SUM(ref_count),0) AS refs,
+                COALESCE(SUM(ref_count * byte_size),0) AS logical,
+                COALESCE(SUM((ref_count - 1) * byte_size),0) AS repeated
+                FROM {_TABLE} WHERE tenant_id=? AND actor_id=? AND deleted=0""",
+            (_identifier(tenant_id, "tenant"), _identifier(actor_id, "actor")),
         ).fetchone()
         return {
-            "tenant_id": clean_tenant,
+            "tenant_id": tenant_id,
             "feature_id": FEATURE_ID,
-            "bytes_transferred": bytes_transferred,
-            "bytes_saved": bytes_saved,
-            "total_logical_bytes": total_logical_bytes,
-            "savings_ratio_pct": savings_ratio_pct,
-            "active_chunks": int(stats["active_chunks"]),
-            "total_references": int(stats["total_references"]),
-            "ledger_entries": ledger["entries"],
+            "active_chunks": row["active"],
+            "total_references": row["refs"],
+            "total_logical_bytes": row["logical"],
+            "repeated_local_bytes": row["repeated"],
+            "bytes_transferred": 0,
+            "bytes_saved": 0,
+            "savings_ratio_pct": None,
+            "storage_verified": False,
         }
 
     def delete_chunk(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        chunk_id: str,
-        *,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        """Soft-delete a chunk with optimistic locking without refunding immutable usage ledger."""
-        clean_tenant = self._guard_tenant(tenant_id)
-        clean_actor = _require_non_empty(actor_id, "actor_id", code="INVALID_ACTOR")
-        clean_chunk = _require_non_empty(chunk_id, "chunk_id", code="INVALID_CHUNK_ID")
-        if (
-            isinstance(expected_version, bool)
-            or not isinstance(expected_version, int)
-            or expected_version < 1
-        ):
-            raise DomainValidationError(
-                "expected_version must be an integer >= 1.",
-                code="INVALID_VERSION",
+        self, tenant_id: str, actor_id: str, chunk_id: str, *, expected_version: int
+    ):
+        self._guard_tenant(tenant_id)
+        _identifier(actor_id, "actor")
+        _identifier(chunk_id, "chunk")
+        if type(expected_version) is not int or expected_version < 1:
+            raise DomainValidationError("Invalid version.", code="INVALID_VERSION")
+        with self._write(tenant_id) as conn:
+            row = self._row(conn, tenant_id, actor_id, chunk_id)
+            if row["version"] != expected_version:
+                raise OptimisticLockError(
+                    "Receipt changed.", current_version=row["version"]
+                )
+            now = utc_now_iso()
+            conn.execute(
+                f"UPDATE {_TABLE} SET deleted=1, version=version+1, updated_at=? WHERE tenant_id=? AND chunk_id=?",
+                (now, tenant_id, chunk_id),
             )
-
-        row = self._db.conn.execute(
-            """
-            SELECT chunk_id, blake3_hex, sha256_hex, version, deleted
-            FROM svd_b1_blake3_chunks
-            WHERE tenant_id = ? AND chunk_id = ?
-            """,
-            (clean_tenant, clean_chunk),
-        ).fetchone()
-        if row is None or int(row["deleted"]) == 1:
-            raise ResourceNotFoundError(
-                f"Chunk '{clean_chunk}' not found for tenant '{clean_tenant}'."
+            event = self._db.emit_cloudevent(
+                tenant_id=tenant_id,
+                event_type=CLOUDEVENT_TYPE,
+                subject=chunk_id,
+                data={
+                    "action": "local_receipt_retired",
+                    "actor_id": actor_id,
+                    "version": expected_version + 1,
+                },
             )
-
-        current_version = int(row["version"])
-        if current_version != expected_version:
-            raise OptimisticLockError(
-                f"Version conflict for chunk '{clean_chunk}': expected {expected_version}, found {current_version}.",
-                current_version=current_version,
-            )
-
-        now = utc_now_iso()
-        cursor = self._db.conn.execute(
-            """
-            UPDATE svd_b1_blake3_chunks
-            SET deleted = 1,
-                version = version + 1,
-                updated_at = ?
-            WHERE tenant_id = ? AND chunk_id = ? AND version = ? AND deleted = 0
-            """,
-            (now, clean_tenant, clean_chunk, expected_version),
-        )
-        if cursor.rowcount != 1:
-            raise OptimisticLockError(
-                f"Concurrent update conflict while deleting chunk '{clean_chunk}'.",
-                current_version=current_version,
-            )
-        self._db.conn.commit()
-
-        new_version = current_version + 1
-        event = self._db.emit_cloudevent(
-            tenant_id=clean_tenant,
-            event_type=CLOUDEVENT_TYPE,
-            subject=clean_chunk,
-            data={
-                "action": "deleted",
-                "actor_id": clean_actor,
-                "blake3_hex": str(row["blake3_hex"]),
-                "chunk_id": clean_chunk,
+            return {
+                "chunk_id": chunk_id,
+                "tenant_id": tenant_id,
                 "deleted": True,
-                "sha256_hex": str(row["sha256_hex"]),
-                "version": new_version,
-            },
-        )
-        self._breaker.record_success(clean_tenant)
-        return {
-            "chunk_id": clean_chunk,
-            "tenant_id": clean_tenant,
-            "deleted": True,
-            "version": new_version,
-            "updated_at": now,
-            "event_id": str(event["id"]),
-        }
+                "version": expected_version + 1,
+                "updated_at": now,
+                "event_id": event["id"],
+            }

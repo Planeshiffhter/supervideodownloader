@@ -87,6 +87,15 @@ CREATE TABLE IF NOT EXISTS svd_b1_nvme_ranges (
 CREATE INDEX IF NOT EXISTS idx_svd_b1_nvme_ranges_asset
     ON svd_b1_nvme_ranges (tenant_id, asset_key, deleted);
 
+CREATE TABLE IF NOT EXISTS svd_b1_f42_range_receipts (
+    tenant_id TEXT NOT NULL,
+    range_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    asset_size INTEGER,
+    PRIMARY KEY (tenant_id, range_id),
+    FOREIGN KEY (tenant_id, range_id) REFERENCES svd_b1_nvme_ranges (tenant_id, range_id) ON DELETE CASCADE
+);
+
 -- R13-F43: S3/R2/GCS Multipart Accelerator Sessions
 CREATE TABLE IF NOT EXISTS svd_b1_s3_multiparts (
     upload_id TEXT NOT NULL,
@@ -131,6 +140,17 @@ CREATE TABLE IF NOT EXISTS svd_b1_hf_shards (
 CREATE INDEX IF NOT EXISTS idx_svd_b1_hf_shards_repo
     ON svd_b1_hf_shards (tenant_id, repo_id, deleted);
 
+CREATE TABLE IF NOT EXISTS svd_b1_f44_shard_evidence (
+    tenant_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    byte_count INTEGER,
+    evidence_source TEXT,
+    safetensors_structure_checked INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, job_id),
+    FOREIGN KEY (tenant_id, job_id) REFERENCES svd_b1_hf_shards (tenant_id, job_id) ON DELETE CASCADE
+);
+
 -- R13-F45: BLAKE3 Content-Hash Deduplicator Chunk Index
 CREATE TABLE IF NOT EXISTS svd_b1_blake3_chunks (
     chunk_id TEXT NOT NULL,
@@ -150,3 +170,31 @@ CREATE TABLE IF NOT EXISTS svd_b1_blake3_chunks (
 
 CREATE INDEX IF NOT EXISTS idx_svd_b1_blake3_chunks_sha256
     ON svd_b1_blake3_chunks (tenant_id, sha256_hex, deleted);
+
+
+-- Immutable declared multipart byte sizes; legacy sessions intentionally remain unknown.
+CREATE TABLE IF NOT EXISTS svd_b1_multipart_sizes (
+    tenant_id TEXT NOT NULL,
+    upload_id TEXT NOT NULL,
+    total_bytes INTEGER NOT NULL CHECK(total_bytes > 0),
+    PRIMARY KEY (tenant_id, upload_id),
+    FOREIGN KEY (tenant_id, upload_id) REFERENCES svd_b1_s3_multiparts(tenant_id, upload_id)
+);
+
+-- F45 local hash receipts are separate from legacy unverified storage claims.
+CREATE TABLE IF NOT EXISTS svd_b1_f45_hash_receipts (
+    tenant_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    chunk_id TEXT NOT NULL,
+    blake3_hex TEXT NOT NULL,
+    sha256_hex TEXT NOT NULL,
+    byte_size INTEGER NOT NULL CHECK(byte_size > 0),
+    ref_count INTEGER NOT NULL CHECK(ref_count > 0),
+    version INTEGER NOT NULL CHECK(version > 0),
+    deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, chunk_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_b1_f45_active_digest
+    ON svd_b1_f45_hash_receipts (tenant_id, actor_id, blake3_hex) WHERE deleted = 0;
