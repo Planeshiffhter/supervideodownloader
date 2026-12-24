@@ -1,16 +1,13 @@
-"""R13-F47: Creator OAuth Archive Importer — Live SQLite service with OAuth2 PKCE, encrypted token vault, consent revocation, and quota-safe incremental sync."""
+"""F47: private local creator metadata review; external OAuth remains unconfigured."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
 import json
+import re
 import secrets
-from typing import Any
-from urllib.parse import urlencode
-
-import aiohttp
+import unicodedata
 
 from core.prod_batch2.repositories import (
     Batch2SqliteDatabase,
@@ -18,594 +15,453 @@ from core.prod_batch2.repositories import (
     OptimisticLockError,
     ResourceNotFoundError,
     TenantTokenBucketLimiter,
-    decrypt_secret_at_rest,
-    encrypt_secret_at_rest,
-    hmac_sha256_hex,
+    sha256_hex,
     utc_now_iso,
-    validate_public_https_url,
 )
 
 FEATURE_ID = "R13-F47"
 EVENT_TYPE = "com.aether.r13.creator_oauth_archive_importer.v1"
 VALID_PLATFORMS = frozenset({"youtube", "vimeo"})
-REQUIRED_SCOPES = {
-    "youtube": "youtube.readonly",
-    "vimeo": "private",
-}
-OAUTH_AUTH_ENDPOINTS = {
-    "youtube": "https://accounts.google.com/o/oauth2/v2/auth",
-    "vimeo": "https://api.vimeo.com/oauth/authorize",
-}
+REQUIRED_SCOPES = {"youtube": "youtube.readonly", "vimeo": "private"}
+
+
+def identifier(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value):
+        raise DomainValidationError("Invalid identifier.")
+    return value
+
+
+def bounded_int(value, low, high):
+    if type(value) is not int or not low <= value <= high:
+        raise DomainValidationError("Invalid bounded integer.")
+    return value
+
+
+def title_text(title):
+    if (
+        not isinstance(title, str)
+        or not 1 <= len(title) <= 256
+        or not title.strip()
+        or any(unicodedata.category(c).startswith("C") for c in title)
+    ):
+        raise DomainValidationError("Expected bounded plain metadata title.")
+    return title
 
 
 def auto_tag_archive_metadata(title: str, *, platform: str) -> list[str]:
-    """R38 deterministic metadata auto-tagger for creator-owned archive entries."""
-    lowered = title.lower()
-    tags = [f"platform:{platform}", "creator_owned"]
-    keyword_map = {
+    if not isinstance(platform, str) or platform not in VALID_PLATFORMS:
+        raise DomainValidationError("Unsupported platform.")
+    lowered = title_text(title).lower()
+    tags = [f"platform:{platform}", "local_metadata"]
+    for word, tag in {
         "4k": "res:4k",
         "hdr": "color:hdr",
         "podcast": "format:podcast",
         "tutorial": "category:tutorial",
         "live": "format:livestream",
         "master": "quality:master",
-    }
-    for kw, tag in keyword_map.items():
-        if kw in lowered:
+    }.items():
+        if re.search(r"\b" + word + r"\b", lowered):
             tags.append(tag)
-    return sorted(set(tags))
+    return sorted(tags)
 
 
 def compute_pkce_s256_challenge(code_verifier: str) -> str:
-    """Compute RFC 7636 S256 PKCE code_challenge from code_verifier."""
-    if len(code_verifier) < 43:
-        raise DomainValidationError(
-            "PKCE code_verifier must be at least 43 characters."
-        )
-    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
-    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    """RFC 7636 helper; not a provider exchange."""
+    if not isinstance(code_verifier, str) or not re.fullmatch(
+        r"[A-Za-z0-9._~-]{43,128}", code_verifier
+    ):
+        raise DomainValidationError("Invalid PKCE verifier.")
+    return (
+        base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
 
 
 class CreatorOAuthArchiveService:
-    """Live SQLite-backed R13-F47 creator-authorized YouTube/Vimeo archive importer."""
-
-    def __init__(
-        self,
-        db: Batch2SqliteDatabase,
-        *,
-        limiter: TenantTokenBucketLimiter | None = None,
-    ) -> None:
+    def __init__(self, db: Batch2SqliteDatabase, *, limiter=None):
         self._db = db
         self._limiter = limiter if limiter is not None else TenantTokenBucketLimiter()
 
-    def _row_to_dict(self, row: Any) -> dict[str, Any]:
+    def guard(self, tenant, actor):
+        identifier(tenant)
+        identifier(actor)
+        self._limiter.consume(tenant)
+
+    def row(self, tenant, actor, archive):
+        row = self._db.conn.execute(
+            """SELECT a.*,o.actor_id,o.local_limit,o.local_permission,
+                (SELECT COUNT(*) FROM svd_b2_f47_local_items i WHERE i.archive_id=a.archive_id) AS local_count
+                FROM svd_b2_oauth_archives a JOIN svd_b2_f47_local_owners o
+                ON a.archive_id=o.archive_id AND a.tenant_id=o.tenant_id
+                WHERE a.tenant_id=? AND o.actor_id=? AND a.archive_id=? AND a.deleted=0""",
+            (identifier(tenant), identifier(actor), identifier(archive)),
+        ).fetchone()
+        if row is None:
+            raise ResourceNotFoundError("Local archive not found.")
+        return row
+
+    def document(self, row):
         return {
-            "archive_id": str(row["archive_id"]),
-            "tenant_id": str(row["tenant_id"]),
-            "platform": str(row["platform"]),
-            "channel_id": str(row["channel_id"]),
-            "consent_scope": str(row["consent_scope"]),
-            "consent_granted": bool(row["consent_granted"]),
-            "sync_cursor": str(row["sync_cursor"]),
-            "items_synced": int(row["items_synced"]),
+            "archive_id": row["archive_id"],
+            "tenant_id": row["tenant_id"],
+            "actor_id": row["actor_id"],
+            "platform": row["platform"],
+            "channel_id": row["channel_id"],
+            "requested_scope": row["consent_scope"],
+            "consent_granted": False,
+            "provider_verified": False,
+            "local_permission": bool(row["local_permission"]),
+            "local_items": row["local_count"],
+            "local_limit": row["local_limit"],
+            "items_synced": 0,
+            "quota_remaining": None,
             "auto_tags": json.loads(row["auto_tags_json"]),
-            "quota_remaining": int(row["quota_remaining"]),
-            "status": str(row["status"]),
-            "version": int(row["version"]),
-            "created_at": str(row["created_at"]),
-            "updated_at": str(row["updated_at"]),
+            "status": row["status"],
+            "version": row["version"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
         }
+
+    def get_archive(self, tenant_id, archive_id, *, actor_id):
+        return self.document(self.row(tenant_id, actor_id, archive_id))
+
+    def list_archives(self, tenant_id, *, actor_id):
+        ids = self._db.conn.execute(
+            """SELECT o.archive_id FROM svd_b2_f47_local_owners o JOIN svd_b2_oauth_archives a ON o.archive_id=a.archive_id
+                                    WHERE o.tenant_id=? AND o.actor_id=? AND a.deleted=0 ORDER BY a.created_at DESC LIMIT 100""",
+            (identifier(tenant_id), identifier(actor_id)),
+        ).fetchall()
+        return [
+            self.get_archive(tenant_id, r["archive_id"], actor_id=actor_id) for r in ids
+        ]
+
+    def key(self, actor, key, operation):
+        return (
+            None
+            if key is None
+            else sha256_hex(f"f47-v2\0{operation}\0{actor}\0{identifier(key)}")
+        )
 
     def create_archive(
         self,
-        tenant_id: str,
-        actor_id: str,
+        tenant_id,
+        actor_id,
         *,
-        platform: str,
-        channel_id: str,
-        consent_scope: str,
-        consent_granted: bool,
-        initial_title: str = "creator archive",
-        quota_remaining: int = 10000,
-        idempotency_key: str | None = None,
-    ) -> tuple[int, dict[str, Any]]:
-        self._limiter.consume(tenant_id)
-        clean_platform = platform.strip().lower()
-        if clean_platform not in VALID_PLATFORMS:
-            raise DomainValidationError("platform must be 'youtube' or 'vimeo'.")
-        clean_channel = channel_id.strip()
-        if not clean_channel or ".." in clean_channel:
-            raise DomainValidationError(
-                "channel_id must be a valid non-empty identifier."
-            )
-        if not consent_granted:
-            raise DomainValidationError(
-                "Explicit creator OAuth consent is mandatory before importing archives.",
-                code="CONSENT_REQUIRED",
-            )
-        clean_scope = consent_scope.strip()
-        required_scope = REQUIRED_SCOPES[clean_platform]
-        if required_scope not in clean_scope:
-            raise DomainValidationError(
-                f"OAuth consent_scope for '{clean_platform}' must include '{required_scope}'.",
-                code="INVALID_OAUTH_SCOPE",
-            )
-        if quota_remaining < 0:
-            raise DomainValidationError("quota_remaining must be >= 0.")
-
-        req_payload = {
-            "platform": clean_platform,
-            "channel_id": clean_channel,
-            "consent_scope": clean_scope,
-            "consent_granted": consent_granted,
-            "initial_title": initial_title.strip(),
-            "quota_remaining": quota_remaining,
-        }
-        hit = self._db.check_idempotency(
-            tenant_id=tenant_id,
-            feature_id=FEATURE_ID,
-            idempotency_key=idempotency_key,
-            request_payload=req_payload,
-        )
-        if hit is not None:
-            return hit.status, hit.body
-
-        tags = auto_tag_archive_metadata(initial_title, platform=clean_platform)
-        archive_id = f"arc_{secrets.token_hex(8)}"
-        now = utc_now_iso()
-        self._db.conn.execute(
-            """
-            INSERT INTO svd_b2_oauth_archives (
-                archive_id, tenant_id, platform, channel_id, consent_scope,
-                consent_granted, sync_cursor, items_synced, auto_tags_json,
-                quota_remaining, status, version, deleted, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 1, 'initial', 0, ?, ?, 'ready', 1, 0, ?, ?)
-            """,
-            (
-                archive_id,
-                tenant_id,
-                clean_platform,
-                clean_channel,
-                clean_scope,
-                json.dumps(tags),
-                quota_remaining,
-                now,
-                now,
-            ),
-        )
-        self._db.conn.commit()
-        self._db.append_usage_ledger(
-            tenant_id=tenant_id,
-            feature_id=FEATURE_ID,
-            resource_id=archive_id,
-            actor_id=actor_id,
-            units_consumed=1,
-        )
-        record = self.get_archive(tenant_id, archive_id)
-        self._db.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=EVENT_TYPE,
-            subject=archive_id,
-            data={
-                "action": "created",
-                "platform": clean_platform,
-                "channel_id": clean_channel,
-            },
-        )
-        self._db.save_idempotency(
-            tenant_id=tenant_id,
-            feature_id=FEATURE_ID,
-            idempotency_key=idempotency_key,
-            request_payload=req_payload,
-            response_status=201,
-            response_body=record,
-        )
-        return 201, record
-
-    def start_oauth_authorization(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        archive_id: str,
-        *,
-        client_id: str,
-        redirect_uri: str,
-    ) -> dict[str, Any]:
-        """Generate RFC 7636 PKCE S256 challenge and HMAC-signed anti-CSRF OAuth state URL."""
-        self._limiter.consume(tenant_id)
-        archive = self.get_archive(tenant_id, archive_id)
-        clean_client_id = client_id.strip()
-        if not clean_client_id:
-            raise DomainValidationError("client_id must be a non-empty string.")
-        safe_redirect = validate_public_https_url(redirect_uri)
-
-        code_verifier = secrets.token_urlsafe(48)
-        pkce_challenge = compute_pkce_s256_challenge(code_verifier)
-        nonce = secrets.token_hex(12)
-        state_payload = f"{tenant_id}:{archive_id}:{nonce}"
-        state_sig = hmac_sha256_hex(self._db.signing_secret, state_payload)
-        signed_state = f"{nonce}.{state_sig}"
-
-        token_id = f"tok_{secrets.token_hex(8)}"
-        now = utc_now_iso()
-        self._db.conn.execute(
-            """
-            INSERT INTO svd_b2_oauth_tokens (
-                token_id, archive_id, tenant_id, state_hmac, pkce_challenge,
-                encrypted_access_token, encrypted_refresh_token, revoked, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?)
-            """,
-            (token_id, archive_id, tenant_id, signed_state, pkce_challenge, now, now),
-        )
-        self._db.conn.commit()
-        params = urlencode(
-            {
-                "client_id": clean_client_id,
-                "redirect_uri": safe_redirect,
-                "response_type": "code",
-                "scope": archive["consent_scope"],
-                "state": signed_state,
-                "code_challenge": pkce_challenge,
-                "code_challenge_method": "S256",
-            }
-        )
-        auth_url = f"{OAUTH_AUTH_ENDPOINTS[archive['platform']]}?{params}"
-        self._db.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=EVENT_TYPE,
-            subject=archive_id,
-            data={
-                "action": "oauth_pkce_started",
-                "actor_id": actor_id,
-                "token_id": token_id,
-            },
-        )
-        return {
-            "token_id": token_id,
-            "archive_id": archive_id,
-            "authorization_url": auth_url,
-            "state": signed_state,
-            "code_verifier": code_verifier,
-            "code_challenge": pkce_challenge,
-        }
-
-    def complete_oauth_exchange(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        archive_id: str,
-        *,
-        state: str,
-        code_verifier: str,
-        access_token: str,
-        refresh_token: str,
-    ) -> dict[str, Any]:
-        """Verify HMAC OAuth state + PKCE verifier and persist encrypted tokens (never plaintext)."""
-        self._limiter.consume(tenant_id)
-        self.get_archive(tenant_id, archive_id)
-        if not access_token.strip() or not refresh_token.strip():
-            raise DomainValidationError(
-                "access_token and refresh_token must be non-empty."
-            )
-
-        row = self._db.conn.execute(
-            """
-            SELECT * FROM svd_b2_oauth_tokens
-            WHERE tenant_id = ? AND archive_id = ? AND state_hmac = ? AND revoked = 0
-            """,
-            (tenant_id, archive_id, state.strip()),
-        ).fetchone()
-        if row is None:
-            raise DomainValidationError(
-                "Invalid or unknown OAuth state token.", code="INVALID_OAUTH_STATE"
-            )
-        computed_challenge = compute_pkce_s256_challenge(code_verifier)
-        if not hmac.compare_digest(computed_challenge, str(row["pkce_challenge"])):
-            raise DomainValidationError(
-                "PKCE code_verifier does not match stored S256 challenge.",
-                code="PKCE_MISMATCH",
-            )
-
-        aad = f"{tenant_id}|{archive_id}|{row['token_id']}"
-        enc_access = encrypt_secret_at_rest(
-            access_token.strip(), master_key=self._db.encryption_key, context_aad=aad
-        )
-        enc_refresh = encrypt_secret_at_rest(
-            refresh_token.strip(), master_key=self._db.encryption_key, context_aad=aad
-        )
-        self._db.conn.execute(
-            """
-            UPDATE svd_b2_oauth_tokens
-            SET encrypted_access_token = ?, encrypted_refresh_token = ?, updated_at = ?
-            WHERE token_id = ? AND tenant_id = ?
-            """,
-            (enc_access, enc_refresh, utc_now_iso(), str(row["token_id"]), tenant_id),
-        )
-        self._db.conn.commit()
-        self._db.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=EVENT_TYPE,
-            subject=archive_id,
-            data={"action": "oauth_tokens_vaulted", "actor_id": actor_id},
-        )
-        return {
-            "token_id": str(row["token_id"]),
-            "archive_id": archive_id,
-            "vaulted": True,
-            "encrypted_at_rest": True,
-        }
-
-    def get_decrypted_access_token(self, tenant_id: str, archive_id: str) -> str:
-        """Decrypt the active OAuth access token in memory for authorized API calls."""
-        row = self._db.conn.execute(
-            """
-            SELECT token_id, encrypted_access_token FROM svd_b2_oauth_tokens
-            WHERE tenant_id = ? AND archive_id = ? AND revoked = 0
-              AND encrypted_access_token IS NOT NULL
-            ORDER BY updated_at DESC LIMIT 1
-            """,
-            (tenant_id, archive_id),
-        ).fetchone()
-        if row is None:
-            raise ResourceNotFoundError("No active vaulted OAuth token for archive.")
-        aad = f"{tenant_id}|{archive_id}|{row['token_id']}"
-        return decrypt_secret_at_rest(
-            str(row["encrypted_access_token"]),
-            master_key=self._db.encryption_key,
-            context_aad=aad,
-        )
-
-    def revoke_consent(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        archive_id: str,
-        *,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        """Revoke creator OAuth consent, wipe vaulted tokens, and halt further syncs."""
-        current = self.get_archive(tenant_id, archive_id)
-        if current["version"] != expected_version:
-            raise OptimisticLockError(
-                f"Expected version {expected_version}, current is {current['version']}.",
-                current_version=current["version"],
-            )
-        now = utc_now_iso()
-        self._db.conn.execute(
-            """
-            UPDATE svd_b2_oauth_tokens
-            SET revoked = 1, encrypted_access_token = NULL, encrypted_refresh_token = NULL, updated_at = ?
-            WHERE tenant_id = ? AND archive_id = ?
-            """,
-            (now, tenant_id, archive_id),
-        )
-        cur = self._db.conn.execute(
-            """
-            UPDATE svd_b2_oauth_archives
-            SET consent_granted = 0, status = 'consent_revoked', version = version + 1, updated_at = ?
-            WHERE tenant_id = ? AND archive_id = ? AND version = ? AND deleted = 0
-            """,
-            (now, tenant_id, archive_id, expected_version),
-        )
-        self._db.conn.commit()
-        if cur.rowcount == 0:
-            raise OptimisticLockError(
-                "Concurrent modification detected.", current_version=current["version"]
-            )
-        self._db.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=EVENT_TYPE,
-            subject=archive_id,
-            data={"action": "consent_revoked", "actor_id": actor_id},
-        )
-        return self.get_archive(tenant_id, archive_id)
-
-    async def fetch_platform_page_http(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        archive_id: str,
-        *,
-        api_url: str,
-        expected_version: int,
-        allow_loopback_for_test: bool = False,
-        timeout_seconds: float = 10.0,
-    ) -> dict[str, Any]:
-        """Fetch an authorized creator API page via aiohttp using the vaulted OAuth Bearer token."""
-        if not allow_loopback_for_test:
-            api_url = validate_public_https_url(api_url)
-        token = self.get_decrypted_access_token(tenant_id, archive_id)
-        timeout = aiohttp.ClientTimeout(total=timeout_seconds)
-        async with (
-            aiohttp.ClientSession(timeout=timeout) as session,
-            session.get(api_url, headers={"Authorization": f"Bearer {token}"}) as resp,
+        platform,
+        channel_id,
+        consent_scope,
+        consent_granted,
+        initial_title="creator archive",
+        quota_remaining=10000,
+        idempotency_key=None,
+    ):
+        self.guard(tenant_id, actor_id)
+        if (
+            not isinstance(platform, str)
+            or platform not in VALID_PLATFORMS
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identifier(channel_id))
         ):
-            if resp.status == 429:
-                return self.sync_incremental(
-                    tenant_id,
-                    actor_id,
-                    archive_id,
-                    next_cursor="rate_limited",
-                    new_items_count=0,
-                    quota_cost=999_999,
-                    expected_version=expected_version,
-                )
-            if resp.status != 200:
-                raise DomainValidationError(
-                    f"Creator platform API returned HTTP {resp.status}.",
-                    code="OAUTH_UPSTREAM_ERROR",
-                )
-            payload = await resp.json()
-        items = payload.get("items", [])
-        next_cursor = str(payload.get("nextPageToken") or "end")
-        first_title = (
-            str(items[0].get("title", ""))
-            if items and isinstance(items[0], dict)
-            else ""
-        )
-        return self.sync_incremental(
-            tenant_id,
-            actor_id,
-            archive_id,
-            next_cursor=next_cursor,
-            new_items_count=len(items),
-            quota_cost=int(payload.get("quota_cost", max(1, len(items)))),
-            item_title=first_title,
-            expected_version=expected_version,
-        )
-
-    def list_archives(self, tenant_id: str) -> list[dict[str, Any]]:
-        rows = self._db.conn.execute(
-            """
-            SELECT * FROM svd_b2_oauth_archives
-            WHERE tenant_id = ? AND deleted = 0
-            ORDER BY created_at DESC
-            """,
-            (tenant_id,),
-        ).fetchall()
-        return [self._row_to_dict(r) for r in rows]
-
-    def get_archive(self, tenant_id: str, archive_id: str) -> dict[str, Any]:
-        row = self._db.conn.execute(
-            """
-            SELECT * FROM svd_b2_oauth_archives
-            WHERE tenant_id = ? AND archive_id = ? AND deleted = 0
-            """,
-            (tenant_id, archive_id),
-        ).fetchone()
-        if row is None:
-            raise ResourceNotFoundError(f"OAuth archive '{archive_id}' not found.")
-        return self._row_to_dict(row)
-
-    def sync_incremental(
-        self,
-        tenant_id: str,
-        actor_id: str,
-        archive_id: str,
-        *,
-        next_cursor: str,
-        new_items_count: int,
-        quota_cost: int,
-        item_title: str = "",
-        expected_version: int,
-    ) -> dict[str, Any]:
-        self._limiter.consume(tenant_id)
-        current = self.get_archive(tenant_id, archive_id)
-        if not current["consent_granted"]:
+            raise DomainValidationError("Invalid platform/channel.")
+        scope = REQUIRED_SCOPES[platform]
+        allowed = {scope}
+        if platform == "youtube":
+            allowed.add("https://www.googleapis.com/auth/youtube.readonly")
+        if (
+            not isinstance(consent_scope, str)
+            or consent_scope not in allowed
+            or consent_granted is not True
+        ):
             raise DomainValidationError(
-                "Creator OAuth consent has been revoked; sync is blocked.",
-                code="CONSENT_REVOKED",
+                "Explicit local permission and exact read-only scope required."
             )
-        if current["version"] != expected_version:
-            raise OptimisticLockError(
-                f"Expected version {expected_version}, current is {current['version']}.",
-                current_version=current["version"],
-            )
-        clean_cursor = next_cursor.strip()
-        if not clean_cursor:
-            raise DomainValidationError("next_cursor must be a non-empty string.")
-        if new_items_count < 0 or quota_cost < 0:
-            raise DomainValidationError("new_items_count and quota_cost must be >= 0.")
-
-        if quota_cost > current["quota_remaining"]:
-            next_status = "quota_paused"
-            next_quota = current["quota_remaining"]
-            next_items = current["items_synced"]
-            final_cursor = current["sync_cursor"]
-        else:
-            next_status = "synced"
-            next_quota = current["quota_remaining"] - quota_cost
-            next_items = current["items_synced"] + new_items_count
-            final_cursor = clean_cursor
-
-        merged_tags = sorted(
-            set(current["auto_tags"])
-            | (
-                set(auto_tag_archive_metadata(item_title, platform=current["platform"]))
-                if item_title
-                else set()
-            )
-        )
-        cur = self._db.conn.execute(
-            """
-            UPDATE svd_b2_oauth_archives
-            SET sync_cursor = ?, items_synced = ?, auto_tags_json = ?,
-                quota_remaining = ?, status = ?, version = version + 1, updated_at = ?
-            WHERE tenant_id = ? AND archive_id = ? AND version = ? AND deleted = 0
-            """,
-            (
-                final_cursor,
-                next_items,
-                json.dumps(merged_tags),
-                next_quota,
-                next_status,
-                utc_now_iso(),
-                tenant_id,
-                archive_id,
-                expected_version,
-            ),
-        )
-        self._db.conn.commit()
-        if cur.rowcount == 0:
-            raise OptimisticLockError(
-                "Concurrent modification detected.", current_version=current["version"]
-            )
-        if next_status == "synced" and new_items_count > 0:
-            self._db.append_usage_ledger(
+        limit = bounded_int(quota_remaining, 1, 10000)
+        tags = auto_tag_archive_metadata(initial_title, platform=platform)
+        payload = {
+            "platform": platform,
+            "channel": channel_id,
+            "scope": scope,
+            "local_permission": True,
+            "initial_title": initial_title,
+            "local_limit": limit,
+            "actor": actor_id,
+        }
+        key = self.key(actor_id, idempotency_key, "create")
+        with self._db.transaction() as conn:
+            hit = self._db.check_idempotency(
                 tenant_id=tenant_id,
                 feature_id=FEATURE_ID,
-                resource_id=archive_id,
-                actor_id=actor_id,
-                units_consumed=new_items_count,
+                idempotency_key=key,
+                request_payload=payload,
             )
-        updated = self.get_archive(tenant_id, archive_id)
-        self._db.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=EVENT_TYPE,
-            subject=archive_id,
-            data={
-                "action": "incremental_sync",
-                "status": next_status,
-                "items_synced": next_items,
-            },
-        )
-        return updated
+            if hit is not None:
+                try:
+                    current = self.row(tenant_id, actor_id, hit.body["archive_id"])
+                except ResourceNotFoundError:
+                    raise DomainValidationError(
+                        "Archive retired.", code="STALE_RECEIPT"
+                    ) from None
+                if not current["local_permission"]:
+                    raise DomainValidationError(
+                        "Local permission revoked.", code="CONSENT_REVOKED"
+                    )
+                return hit.status, hit.body
+            archive = "arc_" + secrets.token_hex(16)
+            now = utc_now_iso()
+            conn.execute(
+                """INSERT INTO svd_b2_oauth_archives (archive_id,tenant_id,platform,channel_id,consent_scope,
+                consent_granted,sync_cursor,items_synced,auto_tags_json,quota_remaining,status,version,deleted,created_at,updated_at)
+                VALUES (?,?,?,?,?,0,'initial',0,?,0,'local_review',1,0,?,?)""",
+                (
+                    archive,
+                    tenant_id,
+                    platform,
+                    channel_id,
+                    scope,
+                    json.dumps(tags),
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO svd_b2_f47_local_owners VALUES (?,?,?,?,1)",
+                (archive, tenant_id, actor_id, limit),
+            )
+            doc = self.get_archive(tenant_id, archive, actor_id=actor_id)
+            self._db.emit_cloudevent(
+                tenant_id=tenant_id,
+                event_type=EVENT_TYPE,
+                subject=archive,
+                data={"action": "local_review_created", "actor_id": actor_id},
+            )
+            self._db.save_idempotency(
+                tenant_id=tenant_id,
+                feature_id=FEATURE_ID,
+                idempotency_key=key,
+                request_payload=payload,
+                response_status=201,
+                response_body=doc,
+            )
+            return 201, doc
 
-    def delete_archive(
+    def import_local_metadata(
         self,
-        tenant_id: str,
-        actor_id: str,
-        archive_id: str,
+        tenant_id,
+        actor_id,
+        archive_id,
         *,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        current = self.get_archive(tenant_id, archive_id)
-        if current["version"] != expected_version:
-            raise OptimisticLockError(
-                f"Expected version {expected_version}, current is {current['version']}.",
-                current_version=current["version"],
+        items,
+        expected_version,
+        idempotency_key,
+    ):
+        self.guard(tenant_id, actor_id)
+        bounded_int(expected_version, 1, 2**63 - 1)
+        key = self.key(actor_id, idempotency_key, "import")
+        if key is None or not isinstance(items, list) or not 1 <= len(items) <= 100:
+            raise DomainValidationError("A bounded batch and replay key are required.")
+        normalized = {}
+        for item in items:
+            if not isinstance(item, dict) or set(item) != {"item_id", "title"}:
+                raise DomainValidationError("Expected item ID and title only.")
+            item_id = identifier(item["item_id"])
+            title = title_text(item["title"])
+            if item_id in normalized:
+                raise DomainValidationError("Duplicate item ID in batch.")
+            normalized[item_id] = title
+        payload = {
+            "archive_id": archive_id,
+            "expected_version": expected_version,
+            "items": normalized,
+        }
+        with self._db.transaction() as conn:
+            current = self.row(tenant_id, actor_id, archive_id)
+            if not current["local_permission"]:
+                raise DomainValidationError(
+                    "Local permission revoked.", code="CONSENT_REVOKED"
+                )
+            hit = self._db.check_idempotency(
+                tenant_id=tenant_id,
+                feature_id=FEATURE_ID,
+                idempotency_key=key,
+                request_payload=payload,
             )
-        self._db.conn.execute(
-            "DELETE FROM svd_b2_oauth_tokens WHERE tenant_id = ? AND archive_id = ?",
-            (tenant_id, archive_id),
-        )
-        cur = self._db.conn.execute(
-            """
-            UPDATE svd_b2_oauth_archives
-            SET deleted = 1, version = version + 1, updated_at = ?
-            WHERE tenant_id = ? AND archive_id = ? AND version = ? AND deleted = 0
-            """,
-            (utc_now_iso(), tenant_id, archive_id, expected_version),
-        )
-        self._db.conn.commit()
-        if cur.rowcount == 0:
-            raise OptimisticLockError(
-                "Concurrent modification detected.", current_version=current["version"]
+            if hit is not None:
+                return hit.body
+            if current["version"] != expected_version:
+                raise OptimisticLockError(
+                    "Archive changed.", current_version=current["version"]
+                )
+            added = []
+            for item_id, title in normalized.items():
+                existing = conn.execute(
+                    "SELECT title FROM svd_b2_f47_local_items WHERE archive_id=? AND item_id=?",
+                    (archive_id, item_id),
+                ).fetchone()
+                if existing is not None:
+                    if existing["title"] != title:
+                        raise DomainValidationError(
+                            "Existing item has conflicting metadata."
+                        )
+                    continue
+                added.append((item_id, title))
+            if current["local_count"] + len(added) > current["local_limit"]:
+                raise DomainValidationError("Local metadata limit reached.")
+            tags = set(json.loads(current["auto_tags_json"]))
+            now = utc_now_iso()
+            for item_id, title in added:
+                item_tags = auto_tag_archive_metadata(
+                    title, platform=current["platform"]
+                )
+                tags.update(item_tags)
+                conn.execute(
+                    "INSERT INTO svd_b2_f47_local_items VALUES (?,?,?,?,?)",
+                    (archive_id, item_id, title, json.dumps(item_tags), now),
+                )
+            if added:
+                conn.execute(
+                    "UPDATE svd_b2_oauth_archives SET auto_tags_json=?,version=version+1,updated_at=? WHERE archive_id=? AND tenant_id=?",
+                    (json.dumps(sorted(tags)), now, archive_id, tenant_id),
+                )
+                self._db.emit_cloudevent(
+                    tenant_id=tenant_id,
+                    event_type=EVENT_TYPE,
+                    subject=archive_id,
+                    data={
+                        "action": "local_metadata_imported",
+                        "actor_id": actor_id,
+                        "count": len(added),
+                    },
+                )
+            result = self.get_archive(tenant_id, archive_id, actor_id=actor_id) | {
+                "added_items": len(added)
+            }
+            self._db.save_idempotency(
+                tenant_id=tenant_id,
+                feature_id=FEATURE_ID,
+                idempotency_key=key,
+                request_payload=payload,
+                response_status=200,
+                response_body=result,
             )
-        self._db.emit_cloudevent(
-            tenant_id=tenant_id,
-            event_type=EVENT_TYPE,
-            subject=archive_id,
-            data={"action": "deleted", "actor_id": actor_id},
+            return result
+
+    def list_local_items(self, tenant_id, actor_id, archive_id, *, after=""):
+        if after != "":
+            identifier(after)
+        with self._db.transaction():
+            row = self.row(tenant_id, actor_id, archive_id)
+            if not row["local_permission"]:
+                raise DomainValidationError(
+                    "Local permission revoked.", code="CONSENT_REVOKED"
+                )
+            return [
+                {
+                    "item_id": r["item_id"],
+                    "title": r["title"],
+                    "tags": json.loads(r["tags_json"]),
+                }
+                for r in self._db.conn.execute(
+                    "SELECT item_id,title,tags_json FROM svd_b2_f47_local_items WHERE archive_id=? AND item_id>? ORDER BY item_id LIMIT 100",
+                    (archive_id, after),
+                )
+            ]
+
+    def revoke_consent(self, tenant_id, actor_id, archive_id, *, expected_version):
+        self.guard(tenant_id, actor_id)
+        bounded_int(expected_version, 1, 2**63 - 1)
+        with self._db.transaction() as conn:
+            row = self.row(tenant_id, actor_id, archive_id)
+            if row["version"] != expected_version:
+                raise OptimisticLockError(
+                    "Archive changed.", current_version=row["version"]
+                )
+            if not row["local_permission"]:
+                raise DomainValidationError("Local permission already revoked.")
+            now = utc_now_iso()
+            conn.execute(
+                "UPDATE svd_b2_f47_local_owners SET local_permission=0 WHERE archive_id=?",
+                (archive_id,),
+            )
+            conn.execute(
+                "UPDATE svd_b2_oauth_archives SET status='consent_revoked',consent_granted=0,version=version+1,updated_at=? WHERE archive_id=?",
+                (now, archive_id),
+            )
+            conn.execute(
+                "UPDATE svd_b2_oauth_tokens SET revoked=1,encrypted_access_token=NULL,encrypted_refresh_token=NULL,updated_at=? WHERE archive_id=? AND tenant_id=?",
+                (now, archive_id, tenant_id),
+            )
+            self._db.emit_cloudevent(
+                tenant_id=tenant_id,
+                event_type=EVENT_TYPE,
+                subject=archive_id,
+                data={"action": "local_permission_revoked", "actor_id": actor_id},
+            )
+            return self.get_archive(tenant_id, archive_id, actor_id=actor_id)
+
+    def delete_archive(self, tenant_id, actor_id, archive_id, *, expected_version):
+        self.guard(tenant_id, actor_id)
+        bounded_int(expected_version, 1, 2**63 - 1)
+        with self._db.transaction() as conn:
+            row = self.row(tenant_id, actor_id, archive_id)
+            if row["version"] != expected_version:
+                raise OptimisticLockError(
+                    "Archive changed.", current_version=row["version"]
+                )
+            conn.execute(
+                "DELETE FROM svd_b2_f47_local_items WHERE archive_id=?", (archive_id,)
+            )
+            conn.execute(
+                "DELETE FROM svd_b2_oauth_tokens WHERE archive_id=? AND tenant_id=?",
+                (archive_id, tenant_id),
+            )
+            conn.execute(
+                "UPDATE svd_b2_f47_local_owners SET local_permission=0 WHERE archive_id=?",
+                (archive_id,),
+            )
+            conn.execute(
+                "UPDATE svd_b2_oauth_archives SET deleted=1,channel_id='retired',auto_tags_json='[]',version=version+1,updated_at=? WHERE archive_id=?",
+                (utc_now_iso(), archive_id),
+            )
+            conn.execute(
+                """UPDATE svd_b2_idempotency_keys SET response_json=?
+                            WHERE tenant_id=? AND feature_id=? AND json_extract(response_json,'$.archive_id')=?""",
+                (
+                    json.dumps({"archive_id": archive_id}),
+                    tenant_id,
+                    FEATURE_ID,
+                    archive_id,
+                ),
+            )
+            self._db.emit_cloudevent(
+                tenant_id=tenant_id,
+                event_type=EVENT_TYPE,
+                subject=archive_id,
+                data={"action": "local_archive_retired", "actor_id": actor_id},
+            )
+            return {
+                "archive_id": archive_id,
+                "deleted": True,
+                "version": expected_version + 1,
+            }
+
+    def unavailable(self, tenant, actor, archive):
+        self.row(tenant, actor, archive)
+        raise DomainValidationError(
+            "Provider OAuth integration is not configured.", code="PROVIDER_UNAVAILABLE"
         )
-        return {"deleted": True, "archive_id": archive_id}
+
+    def start_oauth_authorization(self, tenant_id, actor_id, archive_id, **kwargs):
+        self.unavailable(tenant_id, actor_id, archive_id)
+
+    def complete_oauth_exchange(self, tenant_id, actor_id, archive_id, **kwargs):
+        self.unavailable(tenant_id, actor_id, archive_id)
+
+    def get_decrypted_access_token(self, tenant_id, archive_id, *, actor_id):
+        self.unavailable(tenant_id, actor_id, archive_id)
+
+    async def fetch_platform_page_http(self, tenant_id, actor_id, archive_id, **kwargs):
+        self.unavailable(tenant_id, actor_id, archive_id)
+
+    def sync_incremental(self, tenant_id, actor_id, archive_id, **kwargs):
+        self.unavailable(tenant_id, actor_id, archive_id)

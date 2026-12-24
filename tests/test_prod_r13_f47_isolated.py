@@ -17,5 +17,5 @@ def test_r13_f47_isolated_service_bootstrap(tmp_path: Path) -> None:
     )
     svc = CreatorOAuthArchiveService(db)
     assert svc is not None
-    assert svc.list_archives("tenant-alpha") == []
-    assert svc.list_archives("tenant-beta") == []
+    assert svc.list_archives("tenant-alpha", actor_id="owner") == []
+    assert svc.list_archives("tenant-beta", actor_id="owner") == []
