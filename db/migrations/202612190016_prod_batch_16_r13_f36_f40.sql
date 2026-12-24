@@ -83,6 +83,10 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_replication_events_f36 (
         ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_b16_f36_local_entity
+    ON supervideodownloader_replication_events_f36
+    (tenant_id, topology_id, entity_key, hlc_ts, source_region);
+
 -- ============================================================================
 -- R13-F37: Cross-Org Federated Sharing & Data Marketplace
 -- ============================================================================
@@ -96,7 +100,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_federated_listings_f37 (
     price_usd REAL NOT NULL DEFAULT 0.0,
     license_code TEXT NOT NULL DEFAULT 'MIT',
     manifest_sha256 TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'published',
+    status TEXT NOT NULL DEFAULT 'draft',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -111,13 +115,16 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_federated_grants_f37 (
     grantee_org TEXT NOT NULL,
     scope TEXT NOT NULL DEFAULT 'read',
     grant_signature_hmac TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'active',
+    status TEXT NOT NULL DEFAULT 'pending_review',
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL,
     FOREIGN KEY (listing_id)
         REFERENCES supervideodownloader_federated_listings_f37 (listing_id)
         ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_b16_f37_listing_grants
+    ON supervideodownloader_federated_grants_f37 (tenant_id, listing_id);
 
 -- ============================================================================
 -- R13-F38: Standalone Web Application
@@ -132,7 +139,7 @@ CREATE TABLE IF NOT EXISTS supervideodownloader_web_app_profiles_f38 (
     theme_mode TEXT NOT NULL DEFAULT 'dark',
     csp_policy_sha256 TEXT NOT NULL,
     enabled_modules_json TEXT NOT NULL DEFAULT '[]',
-    status TEXT NOT NULL DEFAULT 'active',
+    status TEXT NOT NULL DEFAULT 'legacy_unverified',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
