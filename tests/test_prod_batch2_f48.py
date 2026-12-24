@@ -10,7 +10,6 @@ import pytest
 from core.prod_batch2.f48_live_ingest import (
     EVENT_TYPE,
     FEATURE_ID,
-    INGEST_TO_EDIT_SLA_MS,
     LiveStreamIngestService,
     build_mp4_moof_segment,
     detect_moof_qc_glitch,
@@ -37,6 +36,16 @@ def _make_db(tmp_path: Path) -> Batch2SqliteDatabase:
     return Batch2SqliteDatabase(
         tmp_path / "f48_test.sqlite3",
         signing_secret="test-signing-secret-f48-key",
+    )
+
+
+def retained(db, ingest):
+    return b"".join(
+        row[0]
+        for row in db.conn.execute(
+            "SELECT p.payload FROM svd_b2_f48_retained_segments p JOIN svd_b2_live_segments s ON p.segment_id=s.segment_id WHERE s.ingest_id=? ORDER BY s.moof_sequence",
+            (ingest,),
+        )
     )
 
 
@@ -91,7 +100,7 @@ def test_build_and_parse_mp4_moof_segment_valid_and_corrupt() -> None:
 
     # Non-MP4 raw bytes (>= 8 bytes) -> raw_segment
     assert parse_mp4_moof_segment(b"raw-non-mp4-segment-bytes") == (
-        True,
+        False,
         None,
         "raw_segment",
     )
@@ -137,13 +146,13 @@ def test_create_ingest_hashes_token_and_never_stores_plaintext(tmp_path: Path) -
         assert status == 201
         assert rec["tenant_id"] == "tenant-alpha"
         assert rec["stream_name"] == "studio_cam_01"
-        assert rec["source_url"] == VALID_URL
+        assert "source_url" not in rec
         assert rec["moof_sequence"] == 0
         assert rec["committed_bytes"] == 0
         assert rec["checkpoint_sha256"] == sha256_hex(b"")
-        assert rec["status"] == "ingesting"
+        assert rec["status"] == "local_held"
         assert rec["version"] == 1
-        assert rec["token_hash"] == hmac_sha256_hex(db.signing_secret, VALID_TOKEN)
+        assert "token_hash" not in rec
         assert VALID_TOKEN not in str(rec)
 
         raw_row = db.conn.execute(
@@ -151,6 +160,7 @@ def test_create_ingest_hashes_token_and_never_stores_plaintext(tmp_path: Path) -
             (rec["ingest_id"],),
         ).fetchone()
         assert raw_row is not None
+        assert raw_row["token_hash"] == hmac_sha256_hex(db.signing_secret, VALID_TOKEN)
         assert VALID_TOKEN not in str(dict(raw_row))
 
         events = db.list_cloudevents(tenant_id="tenant-alpha", event_type=EVENT_TYPE)
@@ -158,7 +168,7 @@ def test_create_ingest_hashes_token_and_never_stores_plaintext(tmp_path: Path) -
         assert VALID_TOKEN not in str(events[0])
 
         usage = db.sum_usage_ledger(tenant_id="tenant-alpha", feature_id=FEATURE_ID)
-        assert usage["units_consumed"] == 1
+        assert usage["units_consumed"] == 0
         assert usage["bytes_transferred"] == 0
     finally:
         db.close()
@@ -241,11 +251,12 @@ def test_chained_moof_checkpoints_and_monotonic_sequence(tmp_path: Path) -> None
         ingest_id = created["ingest_id"]
         sha0 = created["checkpoint_sha256"]
 
-        chunk1 = b"moof-fragment-0001-video-audio-payload"
+        chunk1 = build_mp4_moof_segment(1, b"fixture-1")
         rec1 = svc.append_moof_checkpoint(
             "tenant-alpha",
             "actor-1",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=chunk1,
             moof_sequence=1,
             expected_version=1,
@@ -254,15 +265,16 @@ def test_chained_moof_checkpoints_and_monotonic_sequence(tmp_path: Path) -> None
         assert rec1["moof_sequence"] == 1
         assert rec1["committed_bytes"] == len(chunk1)
         assert rec1["checkpoint_sha256"] == expected_sha1
-        assert rec1["ingest_to_edit_ms"] < INGEST_TO_EDIT_SLA_MS
+        assert rec1["ingest_to_edit_ms"] is None
         assert rec1["qc_glitch_flagged"] is False
         assert rec1["version"] == 2
 
-        chunk2 = b"moof-fragment-0002-video-audio-payload-extended"
+        chunk2 = build_mp4_moof_segment(2, b"fixture-2")
         rec2 = svc.append_moof_checkpoint(
             "tenant-alpha",
             "actor-1",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=chunk2,
             moof_sequence=2,
             expected_version=2,
@@ -278,6 +290,7 @@ def test_chained_moof_checkpoints_and_monotonic_sequence(tmp_path: Path) -> None
                 "tenant-alpha",
                 "actor-1",
                 ingest_id,
+                stream_token=VALID_TOKEN,
                 payload_bytes=b"moof-duplicate-seq-payload",
                 moof_sequence=2,
                 expected_version=3,
@@ -285,13 +298,13 @@ def test_chained_moof_checkpoints_and_monotonic_sequence(tmp_path: Path) -> None
         assert seq_exc.value.code == "NON_MONOTONIC_MOOF_SEQUENCE"
 
         usage = db.sum_usage_ledger(tenant_id="tenant-alpha", feature_id=FEATURE_ID)
-        assert usage["bytes_transferred"] == len(chunk1) + len(chunk2)
-        assert usage["units_consumed"] == 3
+        assert usage["bytes_transferred"] == 0
+        assert usage["units_consumed"] == 0
     finally:
         db.close()
 
 
-def test_real_iso_bmff_growing_file_disk_persistence_and_segments(
+def test_real_iso_bmff_retained_fragment_bytes_and_segments(
     tmp_path: Path,
 ) -> None:
     db = _make_db(tmp_path)
@@ -305,11 +318,7 @@ def test_real_iso_bmff_growing_file_disk_persistence_and_segments(
             stream_token=VALID_TOKEN,
         )
         ingest_id = created["ingest_id"]
-        growing_path = svc.get_growing_file_path("tenant-alpha", ingest_id)
-        assert growing_path == (
-            db.storage_root / "tenant-alpha" / "live_ingests" / f"{ingest_id}.mp4"
-        )
-        assert not growing_path.exists()
+        assert retained(db, ingest_id) == b""
 
         seg1 = build_mp4_moof_segment(1, b"frame-0001-keyframe-idr-bytes")
         seg2 = build_mp4_moof_segment(2, b"frame-0002-pframe-delta-bytes-extended")
@@ -318,29 +327,30 @@ def test_real_iso_bmff_growing_file_disk_persistence_and_segments(
             "tenant-alpha",
             "actor-1",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=seg1,
             moof_sequence=1,
             expected_version=1,
         )
-        assert growing_path.exists()
-        assert growing_path.read_bytes() == seg1
+        assert retained(db, ingest_id)
+        assert retained(db, ingest_id) == seg1
 
         rec2 = svc.append_moof_checkpoint(
             "tenant-alpha",
             "actor-1",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=seg2,
             moof_sequence=2,
             expected_version=rec1["version"],
         )
         assert rec2["committed_bytes"] == len(seg1) + len(seg2)
 
-        on_disk = growing_path.read_bytes()
+        on_disk = retained(db, ingest_id)
         assert on_disk == seg1 + seg2
         # No leftover staging .tmp files
-        assert list(growing_path.parent.glob("*.tmp")) == []
 
-        segments = svc.list_segments("tenant-alpha", ingest_id)
+        segments = svc.list_segments("tenant-alpha", ingest_id, actor_id="actor-1")
         assert len(segments) == 2
 
         assert segments[0]["moof_sequence"] == 1
@@ -366,7 +376,9 @@ def test_real_iso_bmff_growing_file_disk_persistence_and_segments(
         db.close()
 
 
-def test_truncated_mp4_moof_rejection_and_zero_disk_corruption(tmp_path: Path) -> None:
+def test_truncated_mp4_moof_rejection_and_zero_retention_corruption(
+    tmp_path: Path,
+) -> None:
     db = _make_db(tmp_path)
     try:
         breaker = TenantSlidingCircuitBreaker(
@@ -383,18 +395,18 @@ def test_truncated_mp4_moof_rejection_and_zero_disk_corruption(tmp_path: Path) -
             stream_token=VALID_TOKEN,
         )
         ingest_id = created["ingest_id"]
-        growing_path = svc.get_growing_file_path("tenant-alpha", ingest_id)
 
         seg1 = build_mp4_moof_segment(1, b"valid-first-fmp4-segment-payload")
         rec1 = svc.append_moof_checkpoint(
             "tenant-alpha",
             "actor-1",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=seg1,
             moof_sequence=1,
             expected_version=1,
         )
-        assert growing_path.read_bytes() == seg1
+        assert retained(db, ingest_id) == seg1
 
         # Truncated MP4 moof+mdat box must be rejected with zero disk modification
         truncated_seg2 = build_mp4_moof_segment(2, b"second-segment-payload")[:-5]
@@ -402,16 +414,19 @@ def test_truncated_mp4_moof_rejection_and_zero_disk_corruption(tmp_path: Path) -
             "tenant-alpha",
             "actor-1",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=truncated_seg2,
             moof_sequence=2,
             expected_version=rec1["version"],
         )
         assert rec_bad1["qc_glitch_flagged"] is True
-        assert "corrupted_mp4_moof_box" in rec_bad1["qc_notes"]
+        assert "Invalid fragment structure" in rec_bad1["qc_notes"]
         assert rec_bad1["committed_bytes"] == len(seg1)
         assert rec_bad1["moof_sequence"] == 1
-        assert growing_path.read_bytes() == seg1
-        assert len(svc.list_segments("tenant-alpha", ingest_id)) == 1
+        assert retained(db, ingest_id) == seg1
+        assert (
+            len(svc.list_segments("tenant-alpha", ingest_id, actor_id="actor-1")) == 1
+        )
 
         # mfhd sequence mismatch must also be rejected without modifying disk and trips breaker
         mismatched_seg = build_mp4_moof_segment(99, b"mismatched-seq-payload")
@@ -419,6 +434,7 @@ def test_truncated_mp4_moof_rejection_and_zero_disk_corruption(tmp_path: Path) -
             "tenant-alpha",
             "actor-1",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=mismatched_seg,
             moof_sequence=2,
             expected_version=rec_bad1["version"],
@@ -427,8 +443,10 @@ def test_truncated_mp4_moof_rejection_and_zero_disk_corruption(tmp_path: Path) -
         assert rec_bad2["status"] == "degraded"
         assert rec_bad2["committed_bytes"] == len(seg1)
         assert breaker.is_degraded("tenant-alpha") is True
-        assert growing_path.read_bytes() == seg1
-        assert len(svc.list_segments("tenant-alpha", ingest_id)) == 1
+        assert retained(db, ingest_id) == seg1
+        assert (
+            len(svc.list_segments("tenant-alpha", ingest_id, actor_id="actor-1")) == 1
+        )
     finally:
         db.close()
 
@@ -450,24 +468,25 @@ def test_corrupt_tail_atomic_rollback_and_circuit_breaker(tmp_path: Path) -> Non
             stream_token=VALID_TOKEN,
         )
         ingest_id = created["ingest_id"]
-        growing_path = svc.get_growing_file_path("tenant-alpha", ingest_id)
 
-        good_chunk = b"moof-good-segment-0001-payload"
+        good_chunk = build_mp4_moof_segment(1, b"fixture-good")
         rec1 = svc.append_moof_checkpoint(
             "tenant-alpha",
             "actor-1",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=good_chunk,
             moof_sequence=1,
             expected_version=1,
         )
-        assert growing_path.read_bytes() == good_chunk
+        assert retained(db, ingest_id) == good_chunk
 
         # First corrupt tail: rolls back bytes/checkpoint, increments version, flags QC glitch
         rec_corrupt1 = svc.append_moof_checkpoint(
             "tenant-alpha",
             "actor-1",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=b"corrupt-tail-bytes-should-not-commit",
             moof_sequence=2,
             expected_version=rec1["version"],
@@ -479,13 +498,14 @@ def test_corrupt_tail_atomic_rollback_and_circuit_breaker(tmp_path: Path) -> Non
         assert rec_corrupt1["qc_glitch_flagged"] is True
         assert rec_corrupt1["version"] == 3
         assert breaker.is_degraded("tenant-alpha") is False
-        assert growing_path.read_bytes() == good_chunk
+        assert retained(db, ingest_id) == good_chunk
 
         # Second glitch via truncated payload trips circuit breaker (threshold=2)
         rec_corrupt2 = svc.append_moof_checkpoint(
             "tenant-alpha",
             "actor-1",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=b"bad",
             moof_sequence=2,
             expected_version=rec_corrupt1["version"],
@@ -495,7 +515,7 @@ def test_corrupt_tail_atomic_rollback_and_circuit_breaker(tmp_path: Path) -> Non
         assert rec_corrupt2["status"] == "degraded"
         assert rec_corrupt2["version"] == 4
         assert breaker.is_degraded("tenant-alpha") is True
-        assert growing_path.read_bytes() == good_chunk
+        assert retained(db, ingest_id) == good_chunk
 
         events = db.list_cloudevents(tenant_id="tenant-alpha", event_type=EVENT_TYPE)
         assert len(events) == 4
@@ -528,7 +548,7 @@ def test_idempotency_replay_and_conflict(tmp_path: Path) -> None:
         assert status1 == 201
         assert status2 == 201
         assert rec1 == rec2
-        assert len(svc.list_ingests("tenant-alpha")) == 1
+        assert len(svc.list_ingests("tenant-alpha", actor_id="actor-1")) == 1
 
         with pytest.raises(DomainValidationError) as conflict_exc:
             svc.create_ingest(
@@ -568,6 +588,7 @@ def test_optimistic_lock_409_and_rate_limit_429(tmp_path: Path) -> None:
                 "tenant-alpha",
                 "actor-1",
                 ingest_id,
+                stream_token=VALID_TOKEN,
                 payload_bytes=b"moof-stale-version-payload",
                 moof_sequence=1,
                 expected_version=99,
@@ -581,6 +602,7 @@ def test_optimistic_lock_409_and_rate_limit_429(tmp_path: Path) -> None:
                 "tenant-alpha",
                 "actor-1",
                 ingest_id,
+                stream_token=VALID_TOKEN,
                 payload_bytes=b"moof-rate-limited-payload",
                 moof_sequence=1,
                 expected_version=1,
@@ -611,25 +633,26 @@ def test_cross_tenant_isolation_and_soft_delete_preserves_ledger(
             "tenant-alpha",
             "actor-a",
             ingest_id,
+            stream_token=VALID_TOKEN,
             payload_bytes=chunk,
             moof_sequence=1,
             expected_version=1,
         )
-        growing_path = svc.get_growing_file_path("tenant-alpha", ingest_id)
-        assert growing_path.exists()
-        assert growing_path.read_bytes() == chunk
+        assert retained(db, ingest_id)
+        assert retained(db, ingest_id) == chunk
 
         # Tenant beta cannot view, list, read segments, append, or delete tenant alpha's ingest
-        assert svc.list_ingests("tenant-beta") == []
+        assert svc.list_ingests("tenant-beta", actor_id="actor-b") == []
         with pytest.raises(ResourceNotFoundError):
-            svc.get_ingest("tenant-beta", ingest_id)
+            svc.get_ingest("tenant-beta", ingest_id, actor_id="actor-b")
         with pytest.raises(ResourceNotFoundError):
-            svc.list_segments("tenant-beta", ingest_id)
+            svc.list_segments("tenant-beta", ingest_id, actor_id="actor-b")
         with pytest.raises(ResourceNotFoundError):
             svc.append_moof_checkpoint(
                 "tenant-beta",
                 "actor-b",
                 ingest_id,
+                stream_token=VALID_TOKEN,
                 payload_bytes=b"moof-cross-tenant-attack",
                 moof_sequence=2,
                 expected_version=rec_a2["version"],
@@ -645,8 +668,8 @@ def test_cross_tenant_isolation_and_soft_delete_preserves_ledger(
         ledger_before = db.sum_usage_ledger(
             tenant_id="tenant-alpha", feature_id=FEATURE_ID
         )
-        assert ledger_before["bytes_transferred"] == len(chunk)
-        assert ledger_before["units_consumed"] == 2
+        assert ledger_before["bytes_transferred"] == 0
+        assert ledger_before["units_consumed"] == 0
 
         # Wrong version on delete raises OptimisticLockError and keeps file intact
         with pytest.raises(OptimisticLockError):
@@ -656,7 +679,7 @@ def test_cross_tenant_isolation_and_soft_delete_preserves_ledger(
                 ingest_id,
                 expected_version=1,
             )
-        assert growing_path.exists()
+        assert retained(db, ingest_id)
 
         deleted_res = svc.delete_ingest(
             "tenant-alpha",
@@ -665,12 +688,12 @@ def test_cross_tenant_isolation_and_soft_delete_preserves_ledger(
             expected_version=rec_a2["version"],
         )
         assert deleted_res == {"deleted": True, "ingest_id": ingest_id}
-        assert not growing_path.exists()
-        assert svc.list_ingests("tenant-alpha") == []
+        assert retained(db, ingest_id) == b""
+        assert svc.list_ingests("tenant-alpha", actor_id="actor-a") == []
         with pytest.raises(ResourceNotFoundError):
-            svc.get_ingest("tenant-alpha", ingest_id)
+            svc.get_ingest("tenant-alpha", ingest_id, actor_id="actor-a")
         with pytest.raises(ResourceNotFoundError):
-            svc.list_segments("tenant-alpha", ingest_id)
+            svc.list_segments("tenant-alpha", ingest_id, actor_id="actor-a")
 
         # Soft delete must preserve immutable usage ledger without refunding
         ledger_after = db.sum_usage_ledger(

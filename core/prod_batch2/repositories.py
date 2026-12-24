@@ -9,6 +9,8 @@ import json
 import secrets
 import sqlite3
 import time
+import threading
+from contextlib import contextmanager
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -286,6 +288,7 @@ class Batch2SqliteDatabase:
         self._encryption_key = (
             encryption_key if encryption_key is not None else signing_secret
         )
+        self._transaction = threading.local()
         self._conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -304,7 +307,33 @@ class Batch2SqliteDatabase:
 
     @property
     def conn(self) -> sqlite3.Connection:
-        return self._conn
+        return getattr(self._transaction, "connection", self._conn)
+
+    @contextmanager
+    def transaction(self):
+        """One isolated SQLite write transaction including ledger, outbox and replay."""
+        if hasattr(self._transaction, "connection"):
+            raise RuntimeError("Nested Batch 2 transactions are not supported.")
+        conn = sqlite3.connect(str(self._db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("BEGIN IMMEDIATE")
+            self._transaction.connection = conn
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            finally:
+                del self._transaction.connection
+        finally:
+            conn.close()
+
+    def _commit_if_unscoped(self):
+        if not hasattr(self._transaction, "connection"):
+            self._conn.commit()
 
     @property
     def signing_secret(self) -> str:
@@ -335,7 +364,7 @@ class Batch2SqliteDatabase:
         req_hash = sha256_hex(
             json.dumps(request_payload, sort_keys=True, separators=(",", ":"))
         )
-        row = self._conn.execute(
+        row = self.conn.execute(
             """
             SELECT request_hash, response_status, response_json
             FROM svd_b2_idempotency_keys
@@ -369,7 +398,7 @@ class Batch2SqliteDatabase:
         req_hash = sha256_hex(
             json.dumps(request_payload, sort_keys=True, separators=(",", ":"))
         )
-        self._conn.execute(
+        self.conn.execute(
             """
             INSERT OR IGNORE INTO svd_b2_idempotency_keys
                 (tenant_id, feature_id, idempotency_key, request_hash, response_status, response_json, created_at)
@@ -385,7 +414,7 @@ class Batch2SqliteDatabase:
                 utc_now_iso(),
             ),
         )
-        self._conn.commit()
+        self._commit_if_unscoped()
 
     def append_usage_ledger(
         self,
@@ -400,7 +429,7 @@ class Batch2SqliteDatabase:
     ) -> str:
         """Append-only immutable usage ledger (DELETE never decrements or refunds)."""
         ledger_id = f"led_{secrets.token_hex(8)}"
-        self._conn.execute(
+        self.conn.execute(
             """
             INSERT INTO svd_b2_usage_ledger
                 (ledger_id, tenant_id, feature_id, resource_id, bytes_transferred, bytes_saved, units_consumed, actor_id, created_at)
@@ -418,14 +447,14 @@ class Batch2SqliteDatabase:
                 utc_now_iso(),
             ),
         )
-        self._conn.commit()
+        self._commit_if_unscoped()
         return ledger_id
 
     def sum_usage_ledger(
         self, *, tenant_id: str, feature_id: str | None = None
     ) -> dict[str, int]:
         if feature_id is not None:
-            row = self._conn.execute(
+            row = self.conn.execute(
                 """
                 SELECT COALESCE(SUM(bytes_transferred), 0) AS bt,
                        COALESCE(SUM(bytes_saved), 0) AS bs,
@@ -437,7 +466,7 @@ class Batch2SqliteDatabase:
                 (tenant_id, feature_id),
             ).fetchone()
         else:
-            row = self._conn.execute(
+            row = self.conn.execute(
                 """
                 SELECT COALESCE(SUM(bytes_transferred), 0) AS bt,
                        COALESCE(SUM(bytes_saved), 0) AS bs,
@@ -482,7 +511,7 @@ class Batch2SqliteDatabase:
         )
         sig = hmac_sha256_hex(self._signing_secret, canonical)
         envelope["signature"] = sig
-        self._conn.execute(
+        self.conn.execute(
             """
             INSERT INTO svd_b2_cloudevents_outbox
                 (event_id, tenant_id, event_type, source, subject, payload_json, signature_hex, created_at)
@@ -499,14 +528,14 @@ class Batch2SqliteDatabase:
                 created_at,
             ),
         )
-        self._conn.commit()
+        self._commit_if_unscoped()
         return envelope
 
     def list_cloudevents(
         self, *, tenant_id: str, event_type: str | None = None
     ) -> list[dict[str, Any]]:
         if event_type is not None:
-            rows = self._conn.execute(
+            rows = self.conn.execute(
                 """
                 SELECT payload_json FROM svd_b2_cloudevents_outbox
                 WHERE tenant_id = ? AND event_type = ?
@@ -515,7 +544,7 @@ class Batch2SqliteDatabase:
                 (tenant_id, event_type),
             ).fetchall()
         else:
-            rows = self._conn.execute(
+            rows = self.conn.execute(
                 """
                 SELECT payload_json FROM svd_b2_cloudevents_outbox
                 WHERE tenant_id = ?
